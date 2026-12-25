@@ -1,0 +1,20 @@
+{"level":"info","message":"Hello from Acquisition API","service":"Aquisitions-api","timestamp":"2026-12-25T10:24:16.303Z"}
+{"level":"info","message":"::1 - - [25/Dec/2026:10:24:16 +0000] \"GET / HTTP/1.1\" 200 23 \"-\" \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Code/1.151.1 Chrome/150.0.7871.250 Electron/43.8.13 Safari/537.36\"","service":"Aquisitions-api","timestamp":"2026-12-25T10:24:16.320Z"}
+{"level":"info","message":"Hello from Acquisition API","service":"Aquisitions-api","timestamp":"2026-12-25T10:46:15.655Z"}
+{"level":"info","message":"::1 - - [25/Dec/2026:10:46:15 +0000] \"GET / HTTP/1.1\" 200 23 \"-\" \"HTTPie\"","service":"Aquisitions-api","timestamp":"2026-12-25T10:46:15.701Z"}
+{"level":"info","message":"API endpoint called","service":"Aquisitions-api","timestamp":"2026-12-25T10:46:27.940Z"}
+{"level":"info","message":"::1 - - [25/Dec/2026:10:46:27 +0000] \"GET /api HTTP/1.1\" 200 41 \"-\" \"HTTPie\"","service":"Aquisitions-api","timestamp":"2026-12-25T10:46:27.951Z"}
+{"level":"info","message":"Health check endpoint called","service":"Aquisitions-api","timestamp":"2026-12-25T10:46:38.527Z"}
+{"level":"info","message":"::1 - - [25/Dec/2026:10:46:38 +0000] \"GET /health HTTP/1.1\" 200 75 \"-\" \"HTTPie\"","service":"Aquisitions-api","timestamp":"2026-12-25T10:46:38.531Z"}
+{"level":"info","message":"::1 - - [25/Dec/2026:10:47:00 +0000] \"POST /api/auth/sign-in HTTP/1.1\" 200 31 \"-\" \"HTTPie\"","service":"Aquisitions-api","timestamp":"2026-12-25T10:47:00.302Z"}
+{"level":"info","message":"::1 - - [25/Dec/2026:14:24:18 +0000] \"POST /api/auth/sign-up HTTP/1.1\" 200 31 \"-\" \"HTTPie\"","service":"Aquisitions-api","timestamp":"2026-12-25T14:24:18.496Z"}
+{"level":"info","message":"::1 - - [25/Dec/2026:14:32:56 +0000] \"POST /api/auth/sign-up HTTP/1.1\" 400 92 \"-\" \"HTTPie\"","service":"Aquisitions-api","timestamp":"2026-12-25T14:32:56.927Z"}
+{"level":"info","message":"::1 - - [25/Dec/2026:14:35:50 +0000] \"POST /api/auth/sign-up?name=Adrian&email=contact%40jsmastery.com&password=123123 HTTP/1.1\" 400 92 \"-\" \"HTTPie\"","service":"Aquisitions-api","timestamp":"2026-12-25T14:35:50.099Z"}
+{"level":"info","message":"User registered successfully: contract@jsmastery.com","service":"Aquisitions-api","timestamp":"2026-12-25T14:37:25.907Z"}
+{"level":"info","message":"::1 - - [25/Dec/2026:14:37:25 +0000] \"POST /api/auth/sign-up HTTP/1.1\" 201 108 \"-\" \"HTTPie\"","service":"Aquisitions-api","timestamp":"2026-12-25T14:37:25.909Z"}
+{"level":"info","message":"User undefined created successfully","service":"Aquisitions-api","timestamp":"2026-12-25T15:56:46.743Z"}
+{"level":"info","message":"User registered successfully: admin@jsmastery.com","service":"Aquisitions-api","timestamp":"2026-12-25T15:56:46.752Z"}
+{"level":"info","message":"::1 - - [25/Dec/2026:15:56:46 +0000] \"POST /api/auth/sign-up HTTP/1.1\" 201 75 \"-\" \"HTTPie\"","service":"Aquisitions-api","timestamp":"2026-12-25T15:56:46.758Z"}
+{"level":"info","message":"User adrian@jsmastery.com created successfully","service":"Aquisitions-api","timestamp":"2026-12-25T15:59:06.994Z"}
+{"level":"info","message":"User registered successfully: adrian@jsmastery.com","service":"Aquisitions-api","timestamp":"2026-12-25T15:59:07.006Z"}
+{"level":"info","message":"::1 - - [25/Dec/2026:15:59:07 +0000] \"POST /api/auth/sign-up HTTP/1.1\" 201 106 \"-\" \"HTTPie\"","service":"Aquisitions-api","timestamp":"2026-12-25T15:59:07.016Z"}
