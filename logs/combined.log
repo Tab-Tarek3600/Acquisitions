@@ -18,3 +18,8 @@
 {"level":"info","message":"User adrian@jsmastery.com created successfully","service":"Aquisitions-api","timestamp":"2026-12-25T15:59:06.994Z"}
 {"level":"info","message":"User registered successfully: adrian@jsmastery.com","service":"Aquisitions-api","timestamp":"2026-12-25T15:59:07.006Z"}
 {"level":"info","message":"::1 - - [25/Dec/2026:15:59:07 +0000] \"POST /api/auth/sign-up HTTP/1.1\" 201 106 \"-\" \"HTTPie\"","service":"Aquisitions-api","timestamp":"2026-12-25T15:59:07.016Z"}
+{"level":"info","message":"User adrian@jsmastery.com authenticated successfully","service":"Aquisitions-api","timestamp":"2026-12-26T19:15:40.917Z"}
+{"level":"info","message":"User signed in successfully: adrian@jsmastery.com","service":"Aquisitions-api","timestamp":"2026-12-26T19:15:40.932Z"}
+{"level":"info","message":"::1 - - [26/Dec/2026:19:15:40 +0000] \"POST /api/auth/sign-in HTTP/1.1\" 200 105 \"-\" \"HTTPie\"","service":"Aquisitions-api","timestamp":"2026-12-26T19:15:40.944Z"}
+{"level":"info","message":"User signed out successfully","service":"Aquisitions-api","timestamp":"2026-12-26T19:16:28.280Z"}
+{"level":"info","message":"::1 - - [26/Dec/2026:19:16:28 +0000] \"POST /api/auth/sign-out HTTP/1.1\" 200 29 \"-\" \"HTTPie\"","service":"Aquisitions-api","timestamp":"2026-12-26T19:16:28.283Z"}

@@ -32,3 +32,33 @@ export const createUser = async ({ name, email, password, role = 'user'}) => {
         throw e;
     }
 }
+
+export const comparePassword = async (password, hashedPassword) => {
+    try {
+        return await bcrypt.compare(password, hashedPassword);
+    } catch (e) {
+        logger.error(`Error comparing the password: ${e}`);
+        throw new Error('Error comparing password');
+    }
+}
+
+export const authenticateUser = async ({ email, password }) => {
+    try {
+        const [user] = await db
+        .select()
+        .from(users)
+        .where(eq(users.email, email))
+        .limit(1)
+
+        if (!user) throw new Error("User not found")
+
+        const isPasswordValid = await comparePassword(password, user.password)
+        if (!isPasswordValid) throw new Error("Invalid password")
+
+        logger.info(`User ${user.email} authenticated successfully`);
+        return { id: user.id, name: user.name, email: user.email, role: user.role };
+    } catch (e) {
+        logger.error(`Error authenticating the user: ${e}`);
+        throw e;
+    }
+}
