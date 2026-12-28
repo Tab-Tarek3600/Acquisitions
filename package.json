@@ -8,7 +8,7 @@
     "#models/*": "./src/models/*",
     "#routers/*": "./src/routers/*",
     "#controllers/*": "./src/controllers/*",
-    "#middlewares/*": "./src/middlewares/*",
+    "#middleware/*": "./src/middleware/*",
     "#utils/*": "./src/utils/*",
     "#services/*": "./src/services/*",
     "#validations/*": "./src/validations/*"
@@ -36,6 +36,8 @@
   },
   "homepage": "https://github.com/Tab-Tarek3600/Acquisitions#readme",
   "dependencies": {
+    "@arcjet/inspect": "^1.17.0",
+    "@arcjet/node": "^1.17.0",
     "@neondatabase/serverless": "^1.2.2",
     "bcrypt": "^6.0.0",
     "cookie-parser": "^1.4.7",

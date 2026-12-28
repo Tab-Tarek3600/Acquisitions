@@ -23,3 +23,19 @@
 {"level":"info","message":"::1 - - [26/Dec/2026:19:15:40 +0000] \"POST /api/auth/sign-in HTTP/1.1\" 200 105 \"-\" \"HTTPie\"","service":"Aquisitions-api","timestamp":"2026-12-26T19:15:40.944Z"}
 {"level":"info","message":"User signed out successfully","service":"Aquisitions-api","timestamp":"2026-12-26T19:16:28.280Z"}
 {"level":"info","message":"::1 - - [26/Dec/2026:19:16:28 +0000] \"POST /api/auth/sign-out HTTP/1.1\" 200 29 \"-\" \"HTTPie\"","service":"Aquisitions-api","timestamp":"2026-12-26T19:16:28.283Z"}
+{"level":"info","message":"Health check endpoint called","service":"Aquisitions-api","timestamp":"2026-12-28T19:46:58.736Z"}
+{"level":"info","message":"::1 - - [28/Dec/2026:19:46:58 +0000] \"GET /health HTTP/1.1\" 200 74 \"-\" \"HTTPie\"","service":"Aquisitions-api","timestamp":"2026-12-28T19:46:58.769Z"}
+{"level":"info","message":"Health check endpoint called","service":"Aquisitions-api","timestamp":"2026-12-28T19:47:09.431Z"}
+{"level":"info","message":"::1 - - [28/Dec/2026:19:47:09 +0000] \"GET /health HTTP/1.1\" 200 74 \"-\" \"HTTPie\"","service":"Aquisitions-api","timestamp":"2026-12-28T19:47:09.433Z"}
+{"level":"info","message":"Health check endpoint called","service":"Aquisitions-api","timestamp":"2026-12-28T19:47:09.800Z"}
+{"level":"info","message":"::1 - - [28/Dec/2026:19:47:09 +0000] \"GET /health HTTP/1.1\" 200 74 \"-\" \"HTTPie\"","service":"Aquisitions-api","timestamp":"2026-12-28T19:47:09.802Z"}
+{"level":"info","message":"Health check endpoint called","service":"Aquisitions-api","timestamp":"2026-12-28T19:47:10.293Z"}
+{"level":"info","message":"::1 - - [28/Dec/2026:19:47:10 +0000] \"GET /health HTTP/1.1\" 200 74 \"-\" \"HTTPie\"","service":"Aquisitions-api","timestamp":"2026-12-28T19:47:10.296Z"}
+{"level":"info","message":"Health check endpoint called","service":"Aquisitions-api","timestamp":"2026-12-28T19:47:10.904Z"}
+{"level":"info","message":"::1 - - [28/Dec/2026:19:47:10 +0000] \"GET /health HTTP/1.1\" 200 74 \"-\" \"HTTPie\"","service":"Aquisitions-api","timestamp":"2026-12-28T19:47:10.906Z"}
+{"ip":"::1","level":"warn","message":"Rate limit exceeded","path":"/health","service":"Aquisitions-api","timestamp":"2026-12-28T19:47:11.583Z","userAgent":"HTTPie"}
+{"level":"info","message":"::1 - - [28/Dec/2026:19:47:11 +0000] \"GET /health HTTP/1.1\" 403 51 \"-\" \"HTTPie\"","service":"Aquisitions-api","timestamp":"2026-12-28T19:47:11.587Z"}
+{"ip":"::1","level":"warn","message":"Rate limit exceeded","path":"/health","service":"Aquisitions-api","timestamp":"2026-12-28T19:47:12.122Z","userAgent":"HTTPie"}
+{"level":"info","message":"::1 - - [28/Dec/2026:19:47:12 +0000] \"GET /health HTTP/1.1\" 403 51 \"-\" \"HTTPie\"","service":"Aquisitions-api","timestamp":"2026-12-28T19:47:12.124Z"}
+{"ip":"::1","level":"warn","message":"Rate limit exceeded","path":"/health","service":"Aquisitions-api","timestamp":"2026-12-28T19:47:12.851Z","userAgent":"HTTPie"}
+{"level":"info","message":"::1 - - [28/Dec/2026:19:47:12 +0000] \"GET /health HTTP/1.1\" 403 51 \"-\" \"HTTPie\"","service":"Aquisitions-api","timestamp":"2026-12-28T19:47:12.854Z"}
