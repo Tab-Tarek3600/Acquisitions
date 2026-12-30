@@ -34,4 +34,12 @@ app.get('/api', (req, res) => {
 
 app.use('/api/auth', authRoutes);
 
+app.use((err, req, res, next) => {
+  logger.error(err.cause || err);
+  res.status(500).json({
+    error: err.message,
+    cause: err.cause?.message
+  });
+});
+
 export default app;

@@ -1,0 +1,27 @@
+services:
+  app:
+    build:
+      context: .
+      target: dev
+    image: acquisitions-app:dev
+    ports:
+      - '${PORT:-3000}:${PORT:-3000}'
+    env_file:
+      - .env.development
+    environment:
+      NODE_ENV: development
+    command: npm run dev
+    volumes:
+      - ./src:/app/src
+      - ./drizzle:/app/drizzle
+    depends_on:
+      - neon-local
+    restart: unless-stopped
+
+  neon-local:
+    image: neondatabase/neon_local:latest
+    ports:
+      - '5432:5432'
+    env_file:
+      - .env.development
+    restart: unless-stopped
