@@ -25,6 +25,7 @@
     "db:migrate:wait": "node scripts/migrate.js --retries 60",
     "db:studio": "drizzle-kit studio",
     "env:check": "node scripts/check-env.js",
+    "test:smoke": "bash scripts/smoke.sh",
     "dev:docker": "bash scripts/dev.sh up",
     "dev:docker:down": "bash scripts/dev.sh down",
     "dev:docker:logs": "bash scripts/dev.sh logs",

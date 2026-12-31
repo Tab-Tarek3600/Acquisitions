@@ -19,6 +19,10 @@ One image, two environments. The **only** thing that changes is `DATABASE_URL`
 
 Docs for the proxy itself: <https://neon.com/docs/local/neon-local>.
 
+> **How do I know it works?** → [`docs/TESTING.md`](docs/TESTING.md). Short version:
+> `docker compose up -d --build`, then `npm run test:smoke` (HTTPie: 17 assertions over
+> `/health`, the auth flow and the branch itself).
+
 ---
 
 ## 1. Prerequisites
@@ -265,6 +269,7 @@ Files that exist in the repo: `.env.exemple` (variable reference),
 
 | Symptom | Cause / fix |
 | --- | --- |
+| build: `EACCES: permission denied, mkdir '/app/node_modules'` | the image ran `npm ci` as `node` inside a root-owned `WORKDIR`; the current Dockerfile does `chown node:node /app` first — rebuild with `docker compose build --no-cache` |
 | `env file .env.development not found` | `cp .env.development.example .env.development` |
 | proxy never becomes healthy | `NEON_API_KEY`/`NEON_PROJECT_ID` empty or branch rights missing → `docker compose logs neon-local` |
 | `Error connecting to database` on the first requests | the ephemeral branch is still waking up; `AUTO_MIGRATE` retries up to `MIGRATE_RETRIES` times |
@@ -287,6 +292,7 @@ npm run prod:docker          scripts/prod.sh     — validate env, migrate, depl
 npm run prod:docker:migrate  scripts/prod.sh migrate
 npm run prod:docker:down     scripts/prod.sh down
 npm run env:check            show the resolved database target, no boot
+npm run test:smoke           scripts/smoke.sh — HTTPie end-to-end test (see docs/TESTING.md)
 npm run db:generate          drizzle-kit generate (writes ./drizzle)
 npm run db:migrate           scripts/migrate.js (serverless HTTP, works for dev & prod)
 ```

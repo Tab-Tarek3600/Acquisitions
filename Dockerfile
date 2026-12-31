@@ -19,6 +19,10 @@ ARG NODE_IMAGE=node:${NODE_VERSION}-alpine
 # ---------------------------------------------------------------------------
 FROM ${NODE_IMAGE} AS deps
 RUN apk add --no-cache python3 make g++ libc6-compat
+# WORKDIR creates /app as root; --chown on COPY only fixes the copied files, so the
+# directory itself has to be handed to the node user or `npm ci` cannot create
+# /app/node_modules (EACCES).
+RUN mkdir -p /app && chown node:node /app
 WORKDIR /app
 ENV NPM_CONFIG_UPDATE_NOTIFIER=false NPM_CONFIG_FUND=false NPM_CONFIG_AUDIT=false
 COPY --chown=node:node package.json package-lock.json ./
@@ -27,6 +31,7 @@ RUN npm ci
 
 FROM ${NODE_IMAGE} AS prod-deps
 RUN apk add --no-cache python3 make g++ libc6-compat
+RUN mkdir -p /app && chown node:node /app
 WORKDIR /app
 ENV NPM_CONFIG_UPDATE_NOTIFIER=false NPM_CONFIG_FUND=false NPM_CONFIG_AUDIT=false
 COPY --chown=node:node package.json package-lock.json ./
@@ -49,7 +54,9 @@ COPY --chown=node:node package.json package-lock.json drizzle.config.js ./
 COPY --chown=node:node src ./src
 COPY --chown=node:node ./drizzle ./drizzle
 COPY --chown=node:node scripts ./scripts
-RUN mkdir -p logs && chown -R node:node /app/logs
+# /app itself is root-owned (WORKDIR); give the whole tree to the runtime user so
+# npm/node can write logs and scratch files.
+RUN mkdir -p logs && chown -R node:node /app
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
@@ -72,7 +79,9 @@ COPY --chown=node:node package.json package-lock.json ./
 COPY --chown=node:node src ./src
 COPY --chown=node:node drizzle ./drizzle
 COPY --chown=node:node scripts ./scripts
-RUN mkdir -p logs && chown -R node:node /app/logs
+# /app itself is root-owned (WORKDIR); give the whole tree to the runtime user so
+# npm/node can write logs and scratch files.
+RUN mkdir -p logs && chown -R node:node /app
 USER node
 EXPOSE 3000
 # `wget` comes from busybox in the alpine base image.
