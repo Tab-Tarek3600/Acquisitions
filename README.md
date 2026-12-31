@@ -253,8 +253,10 @@ CI sketch (GitHub Actions):
 | `PORT` / `HOST` | `3000` / `0.0.0.0` | same | in-container listen address |
 | `DATABASE_URL` | `postgres://neon:npg@neon-local:5432/neondb` | Neon Cloud URL | **the dev/prod switch** |
 | `JWT_SECRET` | dev value | required, injected | app refuses to boot without it in prod |
-| `ARCJET_KEY` | optional | required for real traffic | Arcjet errors when the key is empty |
+| `ARCJET_KEY` | empty = disabled | set from secrets | with a key set, `ARCJET_MODE` decides enforcement |
 | `LOG_LEVEL`, `LOG_TO_STDOUT` | `debug`, `true` | `info`, `true` | containers must log to stdout |
+| `ARCJET_MODE` | `DRY_RUN` (logs decisions, never blocks) | `LIVE` (enforces 403s) | prevents "every URL is 403" while developing |
+| `ARCJET_ENV` | `development` | `production` | silences Arcjet's missing-public-IP warning |
 | `AUTO_MIGRATE` | `true` | `false` | apply `drizzle/*.sql` on boot? |
 | `MIGRATE_RETRIES` | `60` | `10` | branch wake-up can be slow |
 | `NEON_API_KEY`, `NEON_PROJECT_ID`, `PARENT_BRANCH_ID` / `BRANCH_ID`, `DELETE_BRANCH` | used by the proxy container | **unused** | see Neon Local docs |
@@ -274,6 +276,7 @@ Files that exist in the repo: `.env.exemple` (variable reference),
 | proxy never becomes healthy | `NEON_API_KEY`/`NEON_PROJECT_ID` empty or branch rights missing → `docker compose logs neon-local` |
 | `Error connecting to database` on the first requests | the ephemeral branch is still waking up; `AUTO_MIGRATE` retries up to `MIGRATE_RETRIES` times |
 | `getaddrinfo ENOTFOUND neon-local` | you are running the app on the host, not in Compose → use `localhost:5432` or `docker compose exec app …` |
+| every URL is 403, browser included | Arcjet `detectBot` denies HTTPie/curl and the decision is **cached per client IP**, which Docker NATs to one address → your browser inherits the block. Dev now defaults to `ARCJET_MODE=DRY_RUN`; empty `ARCJET_KEY` disables it entirely |
 | `production must not use Neon Local` | `DATABASE_URL` host is local while `NODE_ENV=production` → point it at the `*.neon.tech` endpoint |
 | psql: `certificate verify failed` | Neon Local uses a self-signed cert → add `?sslmode=no-verify` |
 | hot reload does not fire | Docker Desktop on Mac: file sharing must use **gRPC FUSE**, not VirtioFS; `docker compose restart app` as a workaround |

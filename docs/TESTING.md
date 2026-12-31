@@ -139,20 +139,62 @@ http POST $BASE/api/auth/sign-in $UA email=tarek@example.com password=no # 401
 
 Expected status codes: `200 200 201 200 200 400 401`.
 
-### Arcjet gotchas (read this before you blame Docker)
+### If every URL answers 403 (the classic Docker gotcha)
 
-`src/config/arjet.js` runs `detectBot` and `shield` in `mode: "LIVE"` on **every** route,
-plus a guest window of **5 requests/minute** in `src/middleware/security.middleware.js`.
+`src/config/arjet.js` runs `detectBot`/`shield`, and `src/middleware/security.middleware.js`
+adds a **5 requests/minute guest window**. Two verified behaviours make this painful locally:
 
-* **`ARCJET_KEY` empty (dev default)** → the SDK disables itself and fails open; all
-  requests pass. Best for smoke testing your own API.
-* **A real `ARCJET_KEY`** → HTTPie/curl User-Agents are classified as bots and you get
-  `403 {"error":"Forbidden","message":"Automated request are not allowed"}`. Send a browser
-  UA (the `UA=…` argument above, which `scripts/smoke.sh` does automatically), and pace the
-  requests (5/min for guests) or add your client to the `allow` list.
-* A *bogus* non-empty key behaves like the "real key" case, not like the empty one.
+1. **Arcjet caches a DENY per client fingerprint (derived from the client IP).** One
+   request from a bot-classified User-Agent poisons the cache, and then *every* later
+   request — including your browser — gets 403 for the TTL:
 
-If you see 403 everywhere, it is Arcjet — not the database.
+   ```
+   1 HTTPie/call  -> 403   (bot)
+   2 browser      -> 403   ← same NAT'ed Docker IP, cached block
+   ```
+2. **Docker Desktop NATs every host request to one client IP**, so HTTPie, curl and your
+   browser share a single rate-limit bucket *and* a single cached block.
+
+Which rule fired is visible in the body and in the logs:
+
+```bash
+docker compose logs app | grep -icE "Bot request blocked|Rate limit exceeded|Shield Blocked"
+docker compose logs app | grep -iE "Dry run mode"        # DRY_RUN: logged, not enforced
+```
+
+| 403 body `message` | Rule | Notes |
+| --- | --- | --- |
+| `Automated request are not allowed` | `detectBot` | your User-Agent is on the bot list (HTTPie, curl, Postman, python-requests) |
+| `Guest request limit exceeded (5 per minute). Slow down` | `slidingWindow` | shared IP + no `req.user` yet, so everything counts as guest |
+| `Request blocked by security policy` | `shield` | payload looked like an attack (SQLi, etc.) |
+
+**Default (and the fix): outside production the mode is `DRY_RUN`.** Decisions are computed
+and logged but never enforced, so a filled-in `ARCJET_KEY` cannot lock you out of your own
+dev container:
+
+```ini
+# .env.development
+ARCJET_KEY=                 # empty → Arcjet disabled entirely
+ARCJET_MODE=DRY_RUN         # LIVE would enforce; DRY_RUN logs "Decision was: DENY"
+ARCJET_ENV=development      # silences the "missing public IP" warning
+```
+
+Verified with a key set + `ARCJET_MODE=DRY_RUN`: `curl`, `HTTPie/3.2.4` and browser User-Agents
+all get `200`, 10 rapid requests still `200`, and the log shows
+`Dry run mode is enabled for "BOT" rule. Overriding decision. Decision was: DENY`.
+
+`/health` is also registered **before** the security middleware (`src/app.js`), so the
+Dockerfile `HEALTHCHECK` can never consume guest quota or be blocked — otherwise the
+container would be marked unhealthy because of its own monitoring traffic.
+
+To test the real protection (expect 403s, and remember the block is cached for a while):
+
+```bash
+bash scripts/smoke.sh --arcjet-live
+# or: ARCJET_MODE=LIVE docker compose up -d app
+```
+
+Production keeps enforcing: `ARCJET_MODE` defaults to `LIVE` when `NODE_ENV=production`.
 
 ## 5. Prove the dev → prod switch without deploying
 
@@ -211,7 +253,7 @@ same e-mail it used before, and `select count(*) from users` is back to `1` (onl
 | `neon-local` never healthy | empty/invalid `NEON_API_KEY`, `NEON_PROJECT_ID`, or a key without branch rights | `docker compose logs neon-local`, check the key in the console |
 | app exits with `DATABASE_URL is required` | `.env.development` lacks the URL / not passed | check `docker compose exec app env \| grep DATABASE_URL` |
 | `getaddrinfo ENOTFOUND neon-local` | running the app on the host instead of in Compose | use `postgres://neon:npg@localhost:5432/neondb?sslmode=no-verify` on the host |
-| everything returns 403 | Arcjet (see §4) | empty `ARCJET_KEY` or a browser UA |
+| every URL returns 403, browser included | cached Arcjet DENY on the shared Docker NAT IP (§4) | `ARCJET_MODE=DRY_RUN` (dev default) or leave `ARCJET_KEY` empty; the block expires on its own TTL |
 | `certificate verify failed` from psql | self-signed cert on the local proxy | `?sslmode=no-verify` |
 | `port is already allocated` | something else owns 3000/5432 | `APP_HOST_PORT=8080 POSTGRES_HOST_PORT=5433 docker compose up` |
 | hot reload does nothing (macOS) | VirtioFS file events bug | Docker Desktop → Settings → Resources → File Sharing → **gRPC FUSE** |

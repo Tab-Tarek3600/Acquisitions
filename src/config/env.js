@@ -116,9 +116,8 @@ if (!isProduction && !process.env.JWT_SECRET) {
   warn('JWT_SECRET is not set — a throwaway development secret is used. Never do this in production.');
 }
 
-if (!process.env.ARCJET_KEY) {
-  warn('ARCJET_KEY is not set — Arcjet rules are loaded without a key and requests may be rejected.');
-}
+// ARCJET_KEY is optional and its behaviour (disabled / DRY_RUN / LIVE) is decided
+// in src/config/arjet.js, which logs the relevant notice.
 
 // Winston writes to ./logs; make sure the directory exists before it tries.
 mkdirSync(path.join(root, 'logs'), { recursive: true });

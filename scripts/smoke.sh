@@ -7,6 +7,8 @@
 #   bash scripts/smoke.sh --only http           # http | auth | db (space separated)
 #   bash scripts/smoke.sh --no-db               # skip the psql section
 #   bash scripts/smoke.sh --ratelimit           # probe Arcjet rate limiting
+#   bash scripts/smoke.sh --arcjet-live         # flip the dev container to LIVE,
+#                                               # run, then restore DRY_RUN
 #   bash scripts/smoke.sh --base-url https://api.example.com --no-db
 #
 # Requires HTTPie (`http`). The db section also needs docker + compose.
@@ -22,6 +24,7 @@ PASSWORD="${SMOKE_PASSWORD:-Passw0rd!23456}"
 NAME="Smoke Tester"
 CHECKS="http auth db"
 RATELIMIT=0
+ARCJET_LIVE=0
 VERBOSE=0
 DB_URI="${SMOKE_DB_URI:-postgres://neon:npg@localhost:5432/neondb?sslmode=no-verify}"
 # Browser-ish User-Agent: Arcjet's detectBot (mode LIVE) flags HTTPie/curl as bots.
@@ -52,6 +55,7 @@ while [ $# -gt 0 ]; do
     --only) CHECKS="${2:?--only needs one of: http auth db}"; shift 2 ;;
     --no-db) CHECKS="${CHECKS// db/}"; shift ;;
     --ratelimit) RATELIMIT=1; shift ;;
+    --arcjet-live) ARCJET_LIVE=1; shift ;;
     -v | --verbose) VERBOSE=1; shift ;;
     -h | --help) sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
@@ -226,6 +230,26 @@ if [ "$RATELIMIT" = 1 ]; then
     skip "no 403 observed → Arcjet is inactive because ARCJET_KEY is empty (fine for dev)"
   fi
   info "with a real key HTTPie/curl are classified as bots — the User-Agent override above is what gets you through"
+fi
+
+# ----------------------------------------------------- arcjet LIVE probe ----
+if [ "$ARCJET_LIVE" = 1 ]; then
+  section "Arcjet LIVE probe (enforced decisions)"
+  if ! command -v docker >/dev/null 2>&1 || ! $COMPOSE ps --format '{{.Name}}' 2>/dev/null | grep -q .; then
+    skip "needs the local compose stack (docker)"
+  else
+    info "restarting app with ARCJET_MODE=LIVE…"
+    ARCJET_MODE=LIVE $COMPOSE up -d app >/dev/null 2>&1 || skip "could not restart the app container"
+    sleep 3
+    bot=0; human=0
+    req GET "$BASE_URL/health"; info "/health (exempt from Arcjet) → ${STATUS:-ERR}"
+    req GET "$BASE_URL/api" "User-Agent:curl/8.5.0"; [ "${STATUS:-}" = 403 ] && bot=1
+    req GET "$BASE_URL/api" "User-Agent:$UA"; [ "${STATUS:-}" = 200 ] && human=1
+    [ "$bot" = 1 ] && ok "bot User-Agent denied with 403 (detectBot works)" || bad "bot User-Agent denied with 403" "got ${STATUS:-ERR}"
+    [ "$human" = 1 ] && ok "browser User-Agent allowed" || bad "browser User-Agent allowed" "got ${STATUS:-ERR} — note: a previous denied request caches its block for the shared Docker NAT IP"
+    info "restoring DRY_RUN…"
+    ARCJET_MODE=DRY_RUN $COMPOSE up -d app >/dev/null 2>&1 || true
+  fi
 fi
 
 # ------------------------------------------------------------ summary -------
