@@ -26,6 +26,7 @@
     "db:studio": "drizzle-kit studio",
     "env:check": "node scripts/check-env.js",
     "test:smoke": "bash scripts/smoke.sh",
+    "arcjet:bots": "node scripts/arcjet-bots.js",
     "dev:docker": "bash scripts/dev.sh up",
     "dev:docker:down": "bash scripts/dev.sh down",
     "dev:docker:logs": "bash scripts/dev.sh logs",

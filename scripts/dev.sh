@@ -84,6 +84,15 @@ cmd_up() {
   wait_healthy app 120 || die "The app did not become healthy. Logs: bash scripts/dev.sh logs app"
   ok "app is healthy"
 
+  local mode; mode="$(sed -n 's/^ARCJET_MODE=//p' "$ENV_FILE" | tail -n1)"; mode="${mode:-LIVE}"
+  local akey; akey="$(sed -n 's/^ARCJET_KEY=//p' "$ENV_FILE" | tail -n1)"
+  if [ -z "$akey" ]; then
+    echo "${c_y}⚠ ARCJET_KEY is empty in $ENV_FILE → Arcjet is disabled, nothing is checked.${c_0}"
+    echo "${c_dim}  Security stays on in production (ARCJET_KEY is required there).${c_0}"
+  else
+    echo "${c_ok}Arcjet enabled (mode=$mode). HTTPie/curl are allow-listed via ARCJET_ALLOW_BOTS."
+    echo "${c_dim}  Unknown bot names? npm run arcjet:bots -- <word>${c_0}"
+  fi
   echo
   echo "──────────────────────────────────────────────────────────────"
   echo " API           ${c_hi}${APP_URL}${c_0}   (GET ${APP_URL}/health)"

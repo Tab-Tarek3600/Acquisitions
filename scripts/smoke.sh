@@ -6,9 +6,8 @@
 #   bash scripts/smoke.sh --verbose             # print bodies + created ids
 #   bash scripts/smoke.sh --only http           # http | auth | db (space separated)
 #   bash scripts/smoke.sh --no-db               # skip the psql section
-#   bash scripts/smoke.sh --ratelimit           # probe Arcjet rate limiting
-#   bash scripts/smoke.sh --arcjet-live         # flip the dev container to LIVE,
-#                                               # run, then restore DRY_RUN
+#   bash scripts/smoke.sh --security            # verify Arcjet is ON and effective
+#                                               # (aliases: --ratelimit --arcjet-live)
 #   bash scripts/smoke.sh --base-url https://api.example.com --no-db
 #
 # Requires HTTPie (`http`). The db section also needs docker + compose.
@@ -23,8 +22,7 @@ EMAIL="${SMOKE_EMAIL:-tester+$(date +%s)@example.com}"
 PASSWORD="${SMOKE_PASSWORD:-Passw0rd!23456}"
 NAME="Smoke Tester"
 CHECKS="http auth db"
-RATELIMIT=0
-ARCJET_LIVE=0
+SECURITY=0
 VERBOSE=0
 DB_URI="${SMOKE_DB_URI:-postgres://neon:npg@localhost:5432/neondb?sslmode=no-verify}"
 # Browser-ish User-Agent: Arcjet's detectBot (mode LIVE) flags HTTPie/curl as bots.
@@ -54,8 +52,7 @@ while [ $# -gt 0 ]; do
     --password) PASSWORD="${2:?}"; shift 2 ;;
     --only) CHECKS="${2:?--only needs one of: http auth db}"; shift 2 ;;
     --no-db) CHECKS="${CHECKS// db/}"; shift ;;
-    --ratelimit) RATELIMIT=1; shift ;;
-    --arcjet-live) ARCJET_LIVE=1; shift ;;
+    --security | --ratelimit | --arcjet-live) SECURITY=1; shift ;;
     -v | --verbose) VERBOSE=1; shift ;;
     -h | --help) sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
@@ -75,8 +72,13 @@ STATUS=""; HEADERS=""; BODY=""; OUT=""
 req() {
   local method="$1" url="$2"
   shift 2
+  # A caller may pass its own User-Agent (the security section needs several);
+  # sending two would make HTTPie join them, so only add the default when absent.
+  local ua=("$@") has_ua=0 a
+  for a in "$@"; do [[ "$a" == User-Agent:* || "$a" == user-agent:* ]] && has_ua=1; done
+  [ "$has_ua" = 0 ] && ua=("User-Agent:$UA" "$@")
   OUT="$(http --ignore-stdin --print=hb --timeout=20 --follow --session="$SESSION" \
-    "$method" "$url" "User-Agent:$UA" "$@" 2>&1)"
+    "$method" "$url" "${ua[@]}" 2>&1)"
   local clean
   clean="$(printf '%s\n' "$OUT" | tr -d '\r')"
   STATUS="$(printf '%s\n' "$clean" | sed -n 's#^HTTP/[0-9.]* \([0-9][0-9][0-9]\).*#\1#p' | tail -n1)"
@@ -214,42 +216,34 @@ if want db; then
   fi
 fi
 
-# ---------------------------------------------------------- rate limit ------
-if [ "$RATELIMIT" = 1 ]; then
-  section "Arcjet bot/rate-limit behaviour (informational)"
-  hits=""; denied=0
-  for _ in 1 2 3 4 5 6 7 8; do
-    req GET "$BASE_URL/health"
-    hits="$hits${STATUS:-ERR} "
-    [ "${STATUS:-}" = 403 ] && denied=$((denied + 1))
-  done
-  info "statuses:$hits"
-  if [ "$denied" -gt 0 ]; then
-    ok "Arcjet denied $denied/8 rapid requests (guest window: 5/min, base window: 5/2s)"
-  else
-    skip "no 403 observed → Arcjet is inactive because ARCJET_KEY is empty (fine for dev)"
-  fi
-  info "with a real key HTTPie/curl are classified as bots — the User-Agent override above is what gets you through"
-fi
+# ------------------------------------------------------- arcjet enforcement --
+if [ "$SECURITY" = 1 ]; then
+  section "Arcjet is enforcing (mode LIVE — nothing is weakened to make this pass)"
+  # Order matters: a DENY is cached per client IP, so the bot probe runs last and
+  # can lock this IP out for the rule TTL (docker compose restart app clears it).
+  req GET "$BASE_URL/health" "User-Agent:Wget/1.21"
+  expect "/health is exempt: bot-classified probe still answers 200" 200
 
-# ----------------------------------------------------- arcjet LIVE probe ----
-if [ "$ARCJET_LIVE" = 1 ]; then
-  section "Arcjet LIVE probe (enforced decisions)"
-  if ! command -v docker >/dev/null 2>&1 || ! $COMPOSE ps --format '{{.Name}}' 2>/dev/null | grep -q .; then
-    skip "needs the local compose stack (docker)"
+  req GET "$BASE_URL/api" "User-Agent:HTTPie/3.2.4"
+  expect "HTTPie is allow-listed (ARCJET_ALLOW_BOTS) → 200" 200
+  req GET "$BASE_URL/api" "User-Agent:curl/8.5.0"
+  expect "curl is allow-listed → 200" 200
+
+  if printf '%s' "$HEADERS" | grep -qi '^x-arcjet-mode:'; then
+    ok "X-Arcjet-Mode header present ($(printf '%s' "$HEADERS" | grep -i '^x-arcjet-mode:' | tr -d '\r' | tr -d ' '))"
   else
-    info "restarting app with ARCJET_MODE=LIVE…"
-    ARCJET_MODE=LIVE $COMPOSE up -d app >/dev/null 2>&1 || skip "could not restart the app container"
-    sleep 3
-    bot=0; human=0
-    req GET "$BASE_URL/health"; info "/health (exempt from Arcjet) → ${STATUS:-ERR}"
-    req GET "$BASE_URL/api" "User-Agent:curl/8.5.0"; [ "${STATUS:-}" = 403 ] && bot=1
-    req GET "$BASE_URL/api" "User-Agent:$UA"; [ "${STATUS:-}" = 200 ] && human=1
-    [ "$bot" = 1 ] && ok "bot User-Agent denied with 403 (detectBot works)" || bad "bot User-Agent denied with 403" "got ${STATUS:-ERR}"
-    [ "$human" = 1 ] && ok "browser User-Agent allowed" || bad "browser User-Agent allowed" "got ${STATUS:-ERR} — note: a previous denied request caches its block for the shared Docker NAT IP"
-    info "restoring DRY_RUN…"
-    ARCJET_MODE=DRY_RUN $COMPOSE up -d app >/dev/null 2>&1 || true
+    info "no X-Arcjet-Mode header → Arcjet is disabled (empty ARCJET_KEY) or its decision errored (bad key / API unreachable). Check: docker compose logs app | grep -i arcjet"
   fi
+
+  req GET "$BASE_URL/api" "User-Agent:Scrapy/2.11.0 (+https://scrapy.org)"
+  if [ "${STATUS:-}" = 403 ]; then
+    ok "catalogue bot (Scrapy) denied with 403 → detectBot is really blocking"
+  elif [ -z "$STATUS" ]; then
+    bad "catalogue bot (Scrapy) denied with 403" "no response"
+  else
+    bad "catalogue bot (Scrapy) denied with 403" "got $STATUS — Arcjet is not enforcing (check ARCJET_KEY / ARCJET_MODE)"
+  fi
+  info "locked out afterwards? that is the cached per-IP block: docker compose restart app"
 fi
 
 # ------------------------------------------------------------ summary -------

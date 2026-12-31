@@ -1,82 +1,95 @@
-import aj, { mode } from "#config/arjet.js";
-import { slidingWindow } from "@arcjet/node";
-import logger from "#config/logger.js"
+import aj, { failClosed, mode, rateLimits } from '#config/arjet.js';
+import { slidingWindow } from '@arcjet/node';
+import logger from '#config/logger.js';
 
 /**
- * Arcjet request protection.
+ * Arcjet request protection — enforcement mode defaults to LIVE (see
+ * src/config/arjet.js). Things this middleware deliberately does NOT do:
  *
- * NOTE: `/health` is registered *before* this middleware (src/app.js) so the
- * Docker HEALTHCHECK can never be rate-limited or bot-blocked — a container whose
- * own health probe gets 403 would be marked unhealthy and never pass
- * `docker compose up --wait`.
+ *   • guard /health → registered before it in src/app.js, so container probes
+ *     never spend the guest bucket or create a cached block;
+ *   • return 500 when Arcjet itself fails → a security-layer outage must not take
+ *     the API down; it is logged as an error and the request continues.
  *
- * Modes: LIVE blocks, DRY_RUN only logs (default outside production). See
- * src/config/arjet.js. With no ARCJET_KEY at all, `aj` is null and requests pass.
+ * Because a DENY is cached per client IP, a denied client keeps being denied for
+ * the rule TTL. If you ever lock yourself out locally, `docker compose restart app`
+ * clears the in-process cache; the durable fix is to allow your client:
+ *   ARCJET_ALLOW_BOTS=HTTPIE,CURL,POSTMAN  (npm run arcjet:bots -- <name> to search)
  */
-const securityMiddleware = async ( req, res, next ) => {
-    if (!aj) return next();
+const securityMiddleware = async (req, res, next) => {
+  if (!aj) return next();
 
-    try {
-        // req.user is not populated yet (no auth middleware on these routes), so
-        // local traffic is always "guest" until an auth guard sets it.
-        const role = req.user?.role || 'guest' ;
-        let limit ;
-        let message ;
+  // req.user is not populated by any guard yet, so local traffic is "guest".
+  const role = ['admin', 'user'].includes(req.user?.role) ? req.user.role : 'guest';
+  const limit = rateLimits[role];
+  const message = `${role === 'admin' ? 'Admin' : role === 'user' ? 'User' : 'Guest'} request limit exceeded (${limit} per minute). Slow down`;
 
-        switch(role){
-            case 'admin':
-                limit = 20
-                message = 'Admin request limit exceeded (20 per minute). Slow down'
-            break;
-            case 'user':
-                limit = 10
-                message = 'User request limit exceeded (10 per minute). Slow down'
-            break;
-            case 'guest':
-            default:
-                limit = 5
-                message = 'Guest request limit exceeded (5 per minute). Slow down'
-            break;
-        }
+  try {
+    const decision = await aj
+      .withRule(slidingWindow({ mode, interval: '1m', max: limit, name: `${role}-rate-limit` }))
+      .protect(req);
 
-        const client = aj.withRule(slidingWindow({ mode, interval: "1m", max: limit, name: `${role}-rate-limit`}));
-        const decision = await client.protect(req);
-        if(decision.isDenied() && decision.reason.isBot()){
-            logger.warn('Bot request blocked', {
-                ip: req.ip,
-                userAgent: req.get('User-Agent'),
-                path: req.path
-            });
-            return res.status(403).json({ error: "Forbidden", message: "Automated request are not allowed"})
-        }
-        if(decision.isDenied() && decision.reason.isShield()){
-            logger.warn('Shield Blocked request', {
-                ip: req.ip,
-                userAgent: req.get('User-Agent'),
-                path: req.path,
-                method: req.method
-            });
-            return res.status(403).json({ error: "Forbidden", message: "Request blocked by security policy"})
-        }
-        if(decision.isDenied() && decision.reason.isRateLimit()){
-            logger.warn('Rate limit exceeded', {
-                ip: req.ip,
-                userAgent: req.get('User-Agent'),
-                path: req.path
-            });
-            // Role-specific wording (the default branch guarantees `message` is set),
-            // which beats a bare "Too many requests" when Docker's NAT makes every
-            // host request share one guest bucket.
-            return res.status(403).json({ error: "Forbidden", message, limit, window: "1m" })
-        }
+    const context = {
+      role,
+      ip: req.ip,
+      userAgent: req.get('User-Agent'),
+      path: req.path,
+      method: req.method,
+      reason: decision.reason?.type,
+    };
 
-        next();
-    } catch (e) {
-        // Never let a security-layer failure turn into a 500 for a valid request:
-        // log loudly, continue.
-        logger.error("Arcjet middleware error", e);
-        next();
+    if (decision.isErrored()) {
+      // Arcjet could not reach its service (or the key is invalid). Bot detection
+      // still runs locally in the SDK, but rate-limit decisions come from the API,
+      // so an error means "unverified" — decide what that is worth to you:
+      //   ARCJET_FAIL_CLOSED=true  → 503, security first (default in production)
+      //   ARCJET_FAIL_CLOSED=false → allow, availability first (default elsewhere)
+      logger.error(`Arcjet errored — ${failClosed ? 'blocking' : 'allowing'} request`, context);
+      if (failClosed) {
+        return res.status(503).json({
+          error: 'Security Service Unavailable',
+          message: 'Request could not be verified, retry shortly',
+        });
+      }
+      return next();
     }
-}
+
+    // Which rule fired is visible to the client and in the logs, so a 403/429 is
+    // never a mystery — that is the whole point of keeping LIVE mode on.
+    res.set('X-Arcjet-Mode', mode);
+    res.set('X-Arcjet-Rule', decision.reason?.type || 'ALLOW');
+
+    if (decision.isDenied()) {
+      logger.warn('Arcjet denied request', context);
+
+      if (decision.reason.isRateLimit()) {
+        const { reset, remaining } = decision.reason;
+        res.set('Retry-After', String(reset ?? decision.ttl ?? 60));
+        res.set('RateLimit-Limit', String(limit));
+        res.set('RateLimit-Remaining', String(remaining ?? 0));
+        return res.status(429).json({ error: 'Too Many Requests', message, limit, window: '1m' });
+      }
+      if (decision.reason.isBot()) {
+        res.set('Retry-After', String(decision.ttl || 60));
+        return res.status(403).json({
+          error: 'Forbidden',
+          message: 'Automated request are not allowed',
+          hint: 'This client is not in ARCJET_ALLOW_BOTS (npm run arcjet:bots -- <name>)',
+        });
+      }
+      if (decision.reason.isShield()) {
+        return res
+          .status(403)
+          .json({ error: 'Forbidden', message: 'Request blocked by security policy' });
+      }
+      return res.status(403).json({ error: 'Forbidden', message: 'Request blocked' });
+    }
+
+    return next();
+  } catch (e) {
+    logger.error('Arcjet middleware error', e);
+    return next();
+  }
+};
 
 export default securityMiddleware;

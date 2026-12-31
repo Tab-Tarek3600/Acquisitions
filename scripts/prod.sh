@@ -57,6 +57,7 @@ check_env() {
 
   [ -n "$url" ] || die "DATABASE_URL is empty — export it or set it in ${ENV_FILE}."
   [ -n "$secret" ] || die "JWT_SECRET is empty — the app refuses to boot in production without it."
+  [ -n "$(resolve ARCJET_KEY)" ] || die "ARCJET_KEY is empty — production must run with Arcjet enforced (src/config/env.js requires it)."
   [ "$secret" = "your_secret_key_please_change_in_production" ] && die "JWT_SECRET is still the insecure development fallback."
 
   host="$(printf '%s' "$url" | sed -nE 's#^[a-z]+://[^@]*@([^:/]+).*#\1#p')"
@@ -70,7 +71,8 @@ check_env() {
     *) note "DATABASE_URL host '${host}' is not a *.neon.tech endpoint (custom pgbouncer / pooler? double-check)." ;;
   esac
   note "database: $(mask "$url")"
-  note "ARCJET_KEY: $([ -n "$(resolve ARCJET_KEY)" ] && echo set || echo 'not set — Arcjet rules will fail closed')"
+  local amode; amode="$(resolve ARCJET_MODE)"; amode="${amode:-LIVE}"
+  note "ARCJET_MODE: ${amode} — decisions are enforced"
 }
 
 wait_healthy() {

@@ -45,7 +45,11 @@ for (const file of [`.env.${nodeEnv}`, '.env']) {
 /* -------------------------------------------------------------------------- */
 
 const requiredVars = ['DATABASE_URL'];
-if (isProduction) requiredVars.push('JWT_SECRET');
+if (isProduction) {
+  // A production instance without the WAF key or with the dev JWT secret is not
+  // "running", it is exposed. Fail before it ever serves traffic.
+  requiredVars.push('JWT_SECRET', 'ARCJET_KEY');
+}
 
 const missing = requiredVars.filter((name) => !process.env[name]);
 if (missing.length > 0) {
@@ -53,7 +57,8 @@ if (missing.length > 0) {
     `Missing required environment variable(s): ${missing.join(', ')}.\n` +
       (isProduction
         ? 'In production these must be injected by the platform (Docker Compose ' +
-          '`--env-file`, ECS/Railway/Fly secrets, CI/CD) — never committed.'
+          '`--env-file`, ECS/Railway/Fly secrets, CI/CD) — never committed. ' +
+          'ARCJET_KEY is mandatory so the WAF/bot rules stay enforced (src/config/arjet.js).'
         : 'Copy .env.development.example to .env.development and fill in the values ' +
           '(see README, "Development with Neon Local").')
   );

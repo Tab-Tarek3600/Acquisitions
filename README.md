@@ -20,8 +20,9 @@ One image, two environments. The **only** thing that changes is `DATABASE_URL`
 Docs for the proxy itself: <https://neon.com/docs/local/neon-local>.
 
 > **How do I know it works?** → [`docs/TESTING.md`](docs/TESTING.md). Short version:
-> `docker compose up -d --build`, then `npm run test:smoke` (HTTPie: 17 assertions over
-> `/health`, the auth flow and the branch itself).
+> `docker compose up -d --build`, then `npm run test:smoke` (21 assertions over `/health`,
+> the auth flow, the branch itself and — with `--security` — the fact that Arcjet still
+> blocks real bots while your CLI tools pass).
 
 ---
 
@@ -253,10 +254,14 @@ CI sketch (GitHub Actions):
 | `PORT` / `HOST` | `3000` / `0.0.0.0` | same | in-container listen address |
 | `DATABASE_URL` | `postgres://neon:npg@neon-local:5432/neondb` | Neon Cloud URL | **the dev/prod switch** |
 | `JWT_SECRET` | dev value | required, injected | app refuses to boot without it in prod |
-| `ARCJET_KEY` | empty = disabled | set from secrets | with a key set, `ARCJET_MODE` decides enforcement |
+| `ARCJET_KEY` | your key | required (boot fails without it) | empty in dev = Arcjet does nothing |
 | `LOG_LEVEL`, `LOG_TO_STDOUT` | `debug`, `true` | `info`, `true` | containers must log to stdout |
-| `ARCJET_MODE` | `DRY_RUN` (logs decisions, never blocks) | `LIVE` (enforces 403s) | prevents "every URL is 403" while developing |
-| `ARCJET_ENV` | `development` | `production` | silences Arcjet's missing-public-IP warning |
+| `ARCJET_MODE` | `LIVE` | `LIVE` | enforcement everywhere; `DRY_RUN` is a temporary debug switch |
+| `ARCJET_ENV` | `development` | `production` | lets the SDK use a private client IP |
+| `ARCJET_ALLOW_BOTS` | CLI tools by catalogue name | empty | keeps HTTPie/curl usable while real bots stay blocked |
+| `ARCJET_GUEST_LIMIT` / `_USER_` / `_ADMIN_` | 120/300/600 per min | 5/10/20 per min | rate limiting answers **429** with `Retry-After` |
+| `ARCJET_BURST_MAX` / `_INTERVAL_` | 30 per 2s | 5 per 2s | coarse burst guard |
+| `ARCJET_FAIL_CLOSED` | `false` | `true` | when Arcjet itself cannot decide: 503 (prod) vs allow (dev) |
 | `AUTO_MIGRATE` | `true` | `false` | apply `drizzle/*.sql` on boot? |
 | `MIGRATE_RETRIES` | `60` | `10` | branch wake-up can be slow |
 | `NEON_API_KEY`, `NEON_PROJECT_ID`, `PARENT_BRANCH_ID` / `BRANCH_ID`, `DELETE_BRANCH` | used by the proxy container | **unused** | see Neon Local docs |
@@ -276,7 +281,7 @@ Files that exist in the repo: `.env.exemple` (variable reference),
 | proxy never becomes healthy | `NEON_API_KEY`/`NEON_PROJECT_ID` empty or branch rights missing → `docker compose logs neon-local` |
 | `Error connecting to database` on the first requests | the ephemeral branch is still waking up; `AUTO_MIGRATE` retries up to `MIGRATE_RETRIES` times |
 | `getaddrinfo ENOTFOUND neon-local` | you are running the app on the host, not in Compose → use `localhost:5432` or `docker compose exec app …` |
-| every URL is 403, browser included | Arcjet `detectBot` denies HTTPie/curl and the decision is **cached per client IP**, which Docker NATs to one address → your browser inherits the block. Dev now defaults to `ARCJET_MODE=DRY_RUN`; empty `ARCJET_KEY` disables it entirely |
+| every URL is 403, browser included | Arcjet `detectBot` denies HTTPie/curl by catalogue name and **caches the DENY per client IP** — Docker NATs all your host clients to one address, so the browser inherits the block. Keep `LIVE` and add your clients to `ARCJET_ALLOW_BOTS` (`npm run arcjet:bots -- <name>`); `docker compose restart app` clears the cached block |
 | `production must not use Neon Local` | `DATABASE_URL` host is local while `NODE_ENV=production` → point it at the `*.neon.tech` endpoint |
 | psql: `certificate verify failed` | Neon Local uses a self-signed cert → add `?sslmode=no-verify` |
 | hot reload does not fire | Docker Desktop on Mac: file sharing must use **gRPC FUSE**, not VirtioFS; `docker compose restart app` as a workaround |
