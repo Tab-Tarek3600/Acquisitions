@@ -1,6 +1,26 @@
-node_modules
+node_modules/
+
+# --- Environment files -------------------------------------------------------
+# Real env files (and anything baked into an image) are never committed.
+# Only the *.example templates and the legacy .env.exemple are tracked.
 .env
 .env.*
 !.env.exemple
+!.env.development.example
+!.env.production.example
+
+# --- Neon Local --------------------------------------------------------------
+# Metadata the Neon Local container writes when you keep one persistent branch
+# per git branch (see the optional volume mounts in docker-compose.yml).
 .neon_local/
+
+# --- Runtime artefacts -------------------------------------------------------
+# Winston writes here; containers log to stdout instead (LOG_TO_STDOUT).
 logs/
+*.log
+coverage/
+
+# --- Editors / OS ------------------------------------------------------------
+.DS_Store
+.vscode/
+.idea/

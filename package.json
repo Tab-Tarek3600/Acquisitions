@@ -14,16 +14,23 @@
     "#validations/*": "./src/validations/*"
   },
   "scripts": {
+    "start": "node src/index.js",
     "dev": "node --watch src/index.js",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "drizzle-kit migrate",
+    "db:migrate": "node scripts/migrate.js",
+    "db:migrate:wait": "node scripts/migrate.js --retries 60",
     "db:studio": "drizzle-kit studio",
-    "dev:docker": "sh ./scripts/dev.sh",
-    "prod:docker": "sh ./scripts/prod.sh"
+    "env:check": "node scripts/check-env.js",
+    "dev:docker": "bash scripts/dev.sh up",
+    "dev:docker:down": "bash scripts/dev.sh down",
+    "dev:docker:logs": "bash scripts/dev.sh logs",
+    "prod:docker": "bash scripts/prod.sh deploy",
+    "prod:docker:migrate": "bash scripts/prod.sh migrate",
+    "prod:docker:down": "bash scripts/prod.sh down"
   },
   "repository": {
     "type": "git",

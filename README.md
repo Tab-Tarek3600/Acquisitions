@@ -1,107 +1,296 @@
-# Acquisitions API — Docker + Neon
+# Acquisitions API — Dockerised for Neon (Local in dev, Cloud in prod)
 
-Express 5 API backed by Neon Postgres (`@neondatabase/serverless` + Drizzle `neon-http`).
+Express 5 + [Drizzle ORM](https://orm.drizzle.team) on Neon Postgres, using the Neon
+serverless driver (`@neondatabase/serverless` + `drizzle-orm/neon-http`).
 
-- **Development:** `docker-compose.yml` / `docker-compose.dev.yml` run the app together with [Neon Local](https://neon.com/docs/local/neon-local). On start, Neon Local creates an ephemeral branch from `PARENT_BRANCH_ID` and deletes it on stop.
-- **Production:** `docker-compose.prod.yml` runs the app only, connecting directly to the Neon Cloud serverless database over HTTPS. No Neon Local proxy.
+One image, two environments. The **only** thing that changes is `DATABASE_URL`
+(plus `NODE_ENV`):
 
-## How `DATABASE_URL` switches between dev and prod
-
-`src/config/database.js` reads `DATABASE_URL` from the environment:
-
-| Environment | `DATABASE_URL` | `NODE_ENV` | Driver endpoint |
-| --- | --- | --- | --- |
-| Development (`docker-compose.yml`, `docker-compose.dev.yml`) | `postgres://neon:npg@neon-local:5432/neondb` (from `.env.development`) | `development` | Rewrites `neonConfig.fetchEndpoint` to `http://neon-local:5432/sql` |
-| Production (`docker-compose.prod.yml`) | `postgres://<user>:<pass>@<project>.neon.tech/<db>?sslmode=require` (injected) | `production` | Default Neon Cloud HTTPS `/sql` endpoint |
-
-The same Docker image works in both environments: only `NODE_ENV` and `DATABASE_URL` change.
-
-## Environment files
-
-`.env`, `.env.development`, and `.env.production` are gitignored — only `.env.exemple` is tracked.
-
-```bash
-cp .env.exemple .env.development
-cp .env.exemple .env.production
-cp .env.exemple .env
-```
-
-Fill in the values:
-
-- **`.env`** — read by Docker Compose for variable interpolation (required by Neon Local: `NEON_API_KEY`, `NEON_PROJECT_ID`, optional `PARENT_BRANCH_ID`, plus `ARCJET_KEY` / `JWT_SECRET` for local runs).
-- **`.env.development`** — passed to the dev app container (`env_file`), with `DATABASE_URL` pointing to `neon-local:5432`.
-- **`.env.production`** — passed to the production app container (`env_file`) with non-secret defaults; secrets are injected at deploy time.
-
-| Variable | Development | Production |
+| | Development | Production |
 | --- | --- | --- |
-| `NODE_ENV` | `development` | `production` |
-| `PORT` | `3000` | `3000` |
-| `LOG_LEVEL` | `info` | `info` |
-| `DATABASE_URL` | `.env.development` → `postgres://neon:npg@neon-local:5432/neondb` | Injected → Neon Cloud |
-| `NEON_API_KEY`, `NEON_PROJECT_ID`, `PARENT_BRANCH_ID` | Neon Local (in `.env`) | Not used |
-| `JWT_SECRET`, `ARCJET_KEY` | Optional locally (`.env` / `.env.development`) | Injected from secrets |
+| Database | **Neon Local** proxy in Docker, backed by an **ephemeral Neon branch** | **Neon Cloud** endpoint (`*.neon.tech`) |
+| Compose file | `docker-compose.yml` (hot reload) / `docker-compose.dev.yml` (baked code) | `docker-compose.prod.yml` |
+| Dockerfile target | `dev` | `production` |
+| Env file | `.env.development` | `.env.production` |
+| `DATABASE_URL` | `postgres://neon:npg@neon-local:5432/neondb` | `postgres://<role>:<pass>@ep-xxx.<region>.aws.neon.tech/neondb?sslmode=require` |
+| Driver endpoint used | `http://neon-local:5432/sql` (rewritten by `src/config/database.js`) | `https://ep-xxx…/sql` (driver default) |
+| Proxy present? | yes — service `neon-local` | **no** — nothing local is deployed |
+| Migrations | on boot (`AUTO_MIGRATE=true`) | one-shot `migrate` service at deploy time |
 
-`DELETE_BRANCH=true` is set in the compose files so ephemeral branches are cleaned up when the containers stop.
+Docs for the proxy itself: <https://neon.com/docs/local/neon-local>.
 
-## Development with Neon Local
+---
 
-### Prerequisites
+## 1. Prerequisites
 
-- Docker and Docker Compose
-- A Neon project and an API key with permission to create/delete branches
+- Docker Engine + Docker Compose v2 (`docker compose version`)
+- A [Neon](https://console.neon.tech) project (the free plan is fine) and an **API key**
+  that may create/delete branches — Neon Local provisions the ephemeral branch through
+  the Neon API.
 
-Start the app + Neon Local proxy (hot reload with bind-mounted `src`):
+## 2. Run it locally (Neon Local)
 
 ```bash
-docker compose -f docker-compose.dev.yml up --build
+# 1. one-time: create your dev env file
+cp .env.development.example .env.development
+#    then edit .env.development → NEON_API_KEY, NEON_PROJECT_ID  (PARENT_BRANCH_ID optional)
+
+# 2. start the app + Neon Local proxy
+docker compose up --build          # or: npm run dev:docker
 ```
 
-Or run the same stack without bind mounts:
+`npm run dev:docker` (→ `scripts/dev.sh`) does the same thing but also checks that Docker
+is running, that the Neon keys are filled in, and then waits until both the proxy and
+`GET /health` are healthy before printing the URLs.
+
+When it is up:
 
 ```bash
-docker compose up --build
+curl -s localhost:3000/health
+# {"status":"OK","timestamp":"…","uptime":12.3}
+
+psql 'postgres://neon:npg@localhost:5432/neondb?sslmode=no-verify'   # the ephemeral branch
 ```
 
-The app is available at `http://localhost:3000/health`. Neon Local exposes `localhost:5432`, so you can also connect a local DB client using `postgres://neon:npg@localhost:5432/neondb`.
+How it works:
 
-Each start creates a fresh ephemeral branch from `PARENT_BRANCH_ID` (or the project's default branch) and deletes it when the container stops.
+1. The `neon-local` container asks the Neon API for a **new ephemeral branch** of your
+   project (parent = `PARENT_BRANCH_ID`, or the project's default branch when empty) and
+   starts a proxy on `5432` that speaks both the Postgres wire protocol and Neon's
+   serverless HTTP `/sql` API.
+2. The `app` container waits for the proxy to be healthy (`depends_on: condition:
+   service_healthy`), boots `node --watch`, applies `drizzle/*.sql` (`AUTO_MIGRATE=true`)
+   and serves on `3000`.
+3. `./src`, `./drizzle` and `./scripts` are bind-mounted, so editing a route reloads the
+   server inside the container without a rebuild.
+4. `docker compose down` stops the proxy, which **deletes the ephemeral branch**
+   (`DELETE_BRANCH=true`). Every `up` therefore starts from a clean database.
 
-### Run migrations in development
-
-`drizzle-kit` is installed in the `dev` target of the Dockerfile:
+Stop everything:
 
 ```bash
-docker compose -f docker-compose.dev.yml exec app npm run db:migrate
+docker compose down            # or: npm run dev:docker:down
 ```
 
-`drizzle-kit` connects over TCP rather than the serverless HTTP endpoint; if it rejects Neon Local's self-signed certificate, run the migration with `?sslmode=no-verify` on `DATABASE_URL` inside the dev container only.
+### Branch modes
 
-### Stop and clean up the ephemeral branch
+| You want… | Set in `.env.development` | And in `docker-compose.yml` |
+| --- | --- | --- |
+| fresh DB on every start (default) | `DELETE_BRANCH=true`, `PARENT_BRANCH_ID=` or a branch id | nothing (the ephemeral default) |
+| one persistent branch per git branch | `DELETE_BRANCH=false` | uncomment the two `volumes:` of `neon-local` (`.neon_local` + `.git/HEAD`); `.neon_local/` is gitignored |
+| attach to an existing branch | `DELETE_BRANCH=false`, `BRANCH_ID=br-…` | nothing (mutually exclusive with `PARENT_BRANCH_ID`) |
 
-```bash
-docker compose -f docker-compose.dev.yml down
+## 3. How `DATABASE_URL` switches dev ↔ prod
+
+The image contains no environment-specific code. `src/config/env.js` loads the env file
+matching `NODE_ENV` and classifies the target; `src/config/database.js` then decides
+whether the driver has to be redirected at the local proxy:
+
+```js
+// src/config/env.js — the decision
+const localHosts = (process.env.NEON_LOCAL_HOSTS || 'neon-local,localhost,127.0.0.1,host.docker.internal').split(',');
+export const isNeonLocal =
+  process.env.NEON_LOCAL === 'true' || (!isProduction && localHosts.includes(dbHost));
+
+// production + a local host = refuse to boot (no accidental proxy in prod)
+if (isProduction && (looksLocal || forcedLocal)) throw new Error(…);
 ```
 
-## Production with Neon Cloud
-
-`docker-compose.prod.yml` is standalone — do **not** combine it with `docker-compose.yml`, which starts Neon Local.
-
-`.env.production` holds the production defaults (`NODE_ENV=production`, `PORT`, `LOG_LEVEL`) and empty `DATABASE_URL`, `JWT_SECRET`, `ARCJET_KEY`. Compose fails fast if `DATABASE_URL` or `JWT_SECRET` is not injected.
-
-```bash
-export DATABASE_URL='postgres://USER:PASSWORD@ep-example.us-east-2.aws.neon.tech/neondb?sslmode=require'
-export ARCJET_KEY='...'
-export JWT_SECRET='...'
-
-docker compose -f docker-compose.prod.yml up --build -d
+```js
+// src/config/database.js — dev only
+if (isNeonLocal) {
+  neonConfig.fetchEndpoint = (host, port) => `http://${host}:${port}/sql`; // Neon Local is plain HTTP
+  neonConfig.useSecureWebSocket = false;
+  neonConfig.poolQueryViaFetch = true;
+}
+const sql = neon(databaseUrl);           // the same connection string in both envs
+export const db = drizzle(sql);
 ```
 
-In CI/CD, inject `DATABASE_URL`, `ARCJET_KEY`, and `JWT_SECRET` from your secret manager (or pass `--env-file <secrets-file>`).
+| Environment | `DATABASE_URL` | Effect |
+| --- | --- | --- |
+| dev (compose) | `postgres://neon:npg@neon-local:5432/neondb` | `neon-local` resolves on the Compose network → queries POST to `http://neon-local:5432/sql` → ephemeral branch |
+| dev (on the host, no container) | `postgres://neon:npg@localhost:5432/neondb` | same proxy, published on `localhost:5432` |
+| prod | `postgres://<role>:<pass>@ep-xxx.<region>.aws.neon.tech/neondb?sslmode=require` | no overrides → driver POSTs to `https://ep-xxx…/sql`, Neon Cloud serverless |
 
-Apply migrations against the production branch before starting the app:
+Prove it without Docker:
 
 ```bash
+npm run env:check                          # reads .env.development
+npm run env:check -- --env=production      # reads .env.production
+```
+
+```
+NODE_ENV            development
+DATABASE_URL        postgres://neon:••••@neon-local:5432/neondb
+Database target     Neon Local (Docker proxy)
+Endpoint rewrite    neonConfig.fetchEndpoint → http://neon-local:5432/sql
+AUTO_MIGRATE        true
+```
+
+## 4. Image layout (`Dockerfile`)
+
+Multi-stage; `docker build --target <stage> .` (Compose does it for you).
+
+| Stage | Base | Contains | Used by |
+| --- | --- | --- | --- |
+| `deps` | `node:22-alpine` + toolchain | full `npm ci` (dev deps included) | copied into `dev` only |
+| `prod-deps` | `node:22-alpine` + toolchain | `npm ci --omit=dev` | copied into `production` only |
+| `dev` | `node:22-alpine` | `node_modules`, `src`, `drizzle`, `scripts`, `drizzle.config.js`, `NODE_ENV=development`, healthcheck, `npm run dev` | `docker-compose.yml`, `docker-compose.dev.yml` |
+| `production` | `node:22-alpine` | runtime `node_modules`, `src`, `drizzle`, `scripts`, `NODE_ENV=production`, healthcheck, `node src/index.js` | `docker-compose.prod.yml` |
+
+Notes:
+
+- Runs as the unprivileged `node` user; `init: true` in Compose forwards signals so
+  SIGTERM closes the HTTP server gracefully.
+- `.dockerignore` excludes `.env*`, `node_modules`, `logs` and `.git`, so **no secret is
+  ever baked into a layer**.
+- `HEALTHCHECK` probes `GET /health` with busybox `wget` (no `curl` needed).
+- Native modules: `bcrypt` ships musl prebuilds, so Alpine needs no compiler; the `deps`
+  stages still install `python3/make/g++` as a fallback and are not part of the runtime images.
+
+## 5. Compose files
+
+| File | Project name | Services | Use |
+| --- | --- | --- | --- |
+| `docker-compose.yml` | `acquisitions-dev` | `app` (target `dev`, bind mounts) + `neon-local` | daily development, hot reload |
+| `docker-compose.dev.yml` | `acquisitions-dev-image` | `app` (target `dev`, code baked in) + `neon-local` | CI, testing the build artefact |
+| `docker-compose.prod.yml` | `acquisitions-prod` | `app` (target `production`) + optional `migrate` one-shot | deploying against Neon Cloud |
+
+```bash
+# development
+docker compose up -d --build --wait                    # implicit docker-compose.yml
+docker compose -f docker-compose.dev.yml up --build    # same stack, no bind mounts
+docker compose logs -f app
+docker compose exec app node scripts/migrate.js
+docker compose exec app npx drizzle-kit generate
+
+# production
 docker compose -f docker-compose.prod.yml --profile migrate run --rm migrate
+docker compose -f docker-compose.prod.yml up -d --build
 ```
 
-Run `npm run db:migrate` once per new branch to create the `users` table from `drizzle/0000_fine_boomer.sql`.
+Knobs (all optional, no `.env` needed on the host because every interpolation has a
+default): `APP_HOST_PORT` (published API port), `POSTGRES_HOST_PORT` (published proxy
+port), `NEON_LOCAL_VERSION` (pin the proxy image), `IMAGE_TAG` (prod image tag).
+
+## 6. Migrations
+
+`npm run db:migrate` runs **`scripts/migrate.js`**, which applies `drizzle/*.sql` through
+the same serverless HTTP client as the app. That works against both the local proxy and
+Neon Cloud.
+
+```bash
+npm run db:generate                                            # author SQL from src/models
+docker compose exec app npm run db:migrate                      # dev branch
+docker compose -f docker-compose.prod.yml --profile migrate run --rm migrate   # prod
+```
+
+> `drizzle-kit migrate` is **not** used: drizzle-kit needs a TCP driver and this project
+> only installs the Neon HTTP driver (Neon Local exposes the serverless `/sql` endpoint).
+> If you prefer drizzle-kit, `npm i -D pg`, then `DRIZZLE_DRIVER=pg npx drizzle-kit migrate`
+> with `DATABASE_URL=postgres://neon:npg@localhost:5432/neondb?sslmode=no-verify`.
+
+## 7. Deploy to production (Neon Cloud)
+
+```bash
+cp .env.production.example .env.production
+$EDITOR .env.production    # DATABASE_URL from Neon Console → Connection Details, JWT_SECRET, ARCJET_KEY
+bash scripts/prod.sh       # build → migrate → up -d → wait for healthy
+```
+
+`scripts/prod.sh` refuses to deploy when `JWT_SECRET` is missing (or still the insecure
+dev fallback) and when `DATABASE_URL` points at `neon-local`/`localhost` — the app itself
+has the same guard, so a misconfigured deploy fails fast instead of quietly using a proxy
+that does not exist.
+
+**Prefer the platform's secret store** (ECS, Railway, Fly.io, Cloud Run, Kubernetes):
+inject `DATABASE_URL`, `JWT_SECRET`, `ARCJET_KEY` as environment variables and drop the
+`env_file:` line from `docker-compose.prod.yml`. Compose can also read a secret file
+outside the repo:
+
+```bash
+docker compose -f docker-compose.prod.yml --env-file /run/secrets/prod.env up -d
+```
+
+Plain `docker run`, without Compose:
+
+```bash
+docker build --target production -t acquisitions-app:1.0.0 .
+docker run -d --init -p 3000:3000 \
+  -e NODE_ENV=production -e PORT=3000 \
+  -e DATABASE_URL="$DATABASE_URL" -e JWT_SECRET="$JWT_SECRET" -e ARCJET_KEY="$ARCJET_KEY" \
+  acquisitions-app:1.0.0
+```
+
+Roll back by redeploying the previous tag (schema migrations should stay
+backwards-compatible):
+
+```bash
+IMAGE_TAG=1.0.0 SKIP_MIGRATE=1 bash scripts/prod.sh
+```
+
+CI sketch (GitHub Actions):
+
+```yaml
+- run: docker build --target production -t acquisitions-app:${{ github.sha }} .
+- run: docker compose -f docker-compose.prod.yml --profile migrate run --rm migrate
+  env:
+    DATABASE_URL: ${{ secrets.DATABASE_URL }}
+    JWT_SECRET: ${{ secrets.JWT_SECRET }}
+    ARCJET_KEY: ${{ secrets.ARCJET_KEY }}
+```
+
+## 8. Environment variables
+
+| Variable | Dev | Prod | Notes |
+| --- | --- | --- | --- |
+| `NODE_ENV` | `development` | `production` | selects the env file and the proxy guard |
+| `PORT` / `HOST` | `3000` / `0.0.0.0` | same | in-container listen address |
+| `DATABASE_URL` | `postgres://neon:npg@neon-local:5432/neondb` | Neon Cloud URL | **the dev/prod switch** |
+| `JWT_SECRET` | dev value | required, injected | app refuses to boot without it in prod |
+| `ARCJET_KEY` | optional | required for real traffic | Arcjet errors when the key is empty |
+| `LOG_LEVEL`, `LOG_TO_STDOUT` | `debug`, `true` | `info`, `true` | containers must log to stdout |
+| `AUTO_MIGRATE` | `true` | `false` | apply `drizzle/*.sql` on boot? |
+| `MIGRATE_RETRIES` | `60` | `10` | branch wake-up can be slow |
+| `NEON_API_KEY`, `NEON_PROJECT_ID`, `PARENT_BRANCH_ID` / `BRANCH_ID`, `DELETE_BRANCH` | used by the proxy container | **unused** | see Neon Local docs |
+| `NEON_LOCAL_HOSTS`, `NEON_LOCAL` | optional overrides | keep unset | force/extend local detection |
+
+Files that exist in the repo: `.env.exemple` (variable reference),
+`.env.development.example`, `.env.production.example` (templates, tracked). The live
+`.env`, `.env.development` and `.env.production` are gitignored, along with `logs/` and
+`.neon_local/`.
+
+## 9. Troubleshooting
+
+| Symptom | Cause / fix |
+| --- | --- |
+| `env file .env.development not found` | `cp .env.development.example .env.development` |
+| proxy never becomes healthy | `NEON_API_KEY`/`NEON_PROJECT_ID` empty or branch rights missing → `docker compose logs neon-local` |
+| `Error connecting to database` on the first requests | the ephemeral branch is still waking up; `AUTO_MIGRATE` retries up to `MIGRATE_RETRIES` times |
+| `getaddrinfo ENOTFOUND neon-local` | you are running the app on the host, not in Compose → use `localhost:5432` or `docker compose exec app …` |
+| `production must not use Neon Local` | `DATABASE_URL` host is local while `NODE_ENV=production` → point it at the `*.neon.tech` endpoint |
+| psql: `certificate verify failed` | Neon Local uses a self-signed cert → add `?sslmode=no-verify` |
+| hot reload does not fire | Docker Desktop on Mac: file sharing must use **gRPC FUSE**, not VirtioFS; `docker compose restart app` as a workaround |
+| port `5432`/`3000` already in use | `POSTGRES_HOST_PORT=5433 APP_HOST_PORT=3001 docker compose up` |
+| left-over ephemeral branches | a crashed container can skip cleanup; delete the branch in Neon Console (`docker compose down` is the normal path) |
+
+## 10. npm scripts
+
+```
+npm run dev                  host dev server (needs a reachable DATABASE_URL)
+npm start                    host production server
+npm run dev:docker           scripts/dev.sh up   — app + Neon Local, waits for health
+npm run dev:docker:down      scripts/dev.sh down
+npm run dev:docker:logs      scripts/dev.sh logs
+npm run prod:docker          scripts/prod.sh     — validate env, migrate, deploy
+npm run prod:docker:migrate  scripts/prod.sh migrate
+npm run prod:docker:down     scripts/prod.sh down
+npm run env:check            show the resolved database target, no boot
+npm run db:generate          drizzle-kit generate (writes ./drizzle)
+npm run db:migrate           scripts/migrate.js (serverless HTTP, works for dev & prod)
+```
+
+`scripts/dev.sh up|down|status|logs|migrate|generate|psql|shell|clean` and
+`scripts/prod.sh deploy|build|migrate|status|logs|health|shell|down` accept the usual
+extra arguments.
