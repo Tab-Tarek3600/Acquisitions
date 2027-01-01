@@ -4,7 +4,8 @@
 # =============================================================================
 #   bash scripts/smoke.sh                       # test the local dev stack
 #   bash scripts/smoke.sh --verbose             # print bodies + created ids
-#   bash scripts/smoke.sh --only http           # http | auth | db (space separated)
+#   bash scripts/smoke.sh --only http           # http | auth | db | security (space separated)
+#   bash scripts/smoke.sh --only security       # enforcement checks only: fits the 5/min bucket
 #   bash scripts/smoke.sh --no-db               # skip the psql section
 #   bash scripts/smoke.sh --security            # verify Arcjet is ON and effective
 #                                               # (aliases: --ratelimit --arcjet-live)
@@ -33,7 +34,7 @@ DB_URI="${SMOKE_DB_URI:-postgres://neon:npg@localhost:5432/neondb?sslmode=no-ver
 # Browser-ish User-Agent: Arcjet's detectBot (mode LIVE) flags HTTPie/curl as bots.
 UA="${SMOKE_UA:-Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36}"
 SESSION="$(mktemp -u -t acquisitions-smoke.XXXXXX.json)"   # -u: name only; HTTPie writes it
-COMPOSE="docker compose ${COMPOSE_FILE:+-f $COMPOSE_FILE}"
+COMPOSE="docker compose$( [ -n "${COMPOSE_FILE:-}" ] && printf " -f %s" "$COMPOSE_FILE" )"
 trap 'rm -f "$SESSION"' EXIT
 
 c_g=$'\033[32m'; c_r=$'\033[31m'; c_y=$'\033[33m'; c_d=$'\033[2m'; c_h=$'\033[36m'; c_0=$'\033[0m'
@@ -55,7 +56,8 @@ while [ $# -gt 0 ]; do
     --base-url) BASE_URL="${2:?--base-url needs a value}"; shift 2 ;;
     --email) EMAIL="${2:?}"; shift 2 ;;
     --password) PASSWORD="${2:?}"; shift 2 ;;
-    --only) CHECKS="${2:?--only needs one of: http auth db}"; shift 2 ;;
+    --only) CHECKS="${2:?--only needs one of: http auth db security}"; shift 2 ;;
+    # handled after parsing: --only security means "enforcement checks only"
     --no-db) CHECKS="${CHECKS// db/}"; shift ;;
     --security | --ratelimit | --arcjet-live) SECURITY=1; shift ;;
     -v | --verbose) VERBOSE=1; shift ;;
@@ -63,6 +65,7 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
+if [[ " $CHECKS " == *" security "* ]]; then SECURITY=1; CHECKS=""; fi
 BASE_URL="${BASE_URL%/}"
 
 command -v http >/dev/null 2>&1 || {
@@ -238,33 +241,36 @@ fi
 
 # ------------------------------------------------------- arcjet enforcement --
 if [ "$SECURITY" = 1 ]; then
-  section "Arcjet is enforcing (mode LIVE — nothing is weakened to make this pass)"
-  # Order matters: a DENY is cached per client IP, so the bot probe runs last and
-  # can lock this IP out for the rule TTL (docker compose restart app clears it).
+  section "Arcjet enforces your original policy (b7c42a8 defaults: 5/10/20 per min, 5 per 2s, tools NOT allow-listed)"
+  # Order matters: a DENY is cached per client fingerprint (derived from the IP) and
+  # Docker NATs every client on your host through one address. So the probes that must
+  # PASS run first, the ones meant to be DENIED run last.
   req GET "$BASE_URL/health" "User-Agent:Wget/1.21"
-  expect "/health is exempt: bot-classified probe still answers 200" 200
+  expect "/health stays exempt: a bot-classified probe still answers 200" 200
 
-  req GET "$BASE_URL/api" "User-Agent:HTTPie/3.2.4"
-  expect "HTTPie is allow-listed (ARCJET_ALLOW_BOTS) → 200" 200
-  req GET "$BASE_URL/api" "User-Agent:curl/8.5.0"
-  expect "curl is allow-listed → 200" 200
-
-  if printf '%s' "$HEADERS" | grep -qi '^x-arcjet-mode:'; then
-    ok "X-Arcjet-Mode header present ($(printf '%s' "$HEADERS" | grep -i '^x-arcjet-mode:' | tr -d '\r' | tr -d ' '))"
+  req GET "$BASE_URL/api"
+  expect "a normal browser client passes" 200
+  if printf '%s' "$HEADERS" | grep -qi '^x-arcjet-mode: *live'; then
+    ok "Arcjet really decided, in LIVE mode (x-arcjet-mode: LIVE)"
   else
-    info "no X-Arcjet-Mode header → Arcjet is disabled (empty ARCJET_KEY) or its decision errored (bad key / API unreachable). Check: docker compose logs app | grep -i arcjet"
+    bad "x-arcjet-mode: LIVE present" \
+      "missing header = no decision at all: empty/invalid ARCJET_KEY, ARCJET_MODE=DRY_RUN, or an errored decision allowed through (ARCJET_FAIL_CLOSED=false). See: docker compose logs app | grep arcjet"
   fi
 
-  req GET "$BASE_URL/api" "User-Agent:Scrapy/2.11.0 (+https://scrapy.org)"
-  if [ "${STATUS:-}" = 403 ]; then
-    ok "catalogue bot (Scrapy) denied with 403 → detectBot is really blocking"
-  elif [ -z "$STATUS" ]; then
-    bad "catalogue bot (Scrapy) denied with 403" "no response"
-  else
-    bad "catalogue bot (Scrapy) denied with 403" "got $STATUS — Arcjet is not enforcing (check ARCJET_KEY / ARCJET_MODE)"
-  fi
-  info "locked out afterwards? that is the cached per-IP block: docker compose restart app"
-  info "these 4 checks send 3 protected requests; the default bucket is guest 5/min — hammer it on purpose with npm run arcjet:verify"
+  for probe in "Scrapy/2.11.0 (+https://scrapy.org)" "HTTPie/3.2.4" "curl/8.5.0" "python-requests/2.32.3"; do
+    req GET "$BASE_URL/api" "User-Agent:$probe"
+    case "${STATUS:-}" in
+      403) ok "$probe denied with 403 (detectBot)" ;;
+      429) ok "$probe denied with 429 (rate bucket, still denied)" ;;
+      200) bad "$probe is ALLOWED — protection is not enforcing" \
+             "200 means no decision: check ARCJET_KEY / ARCJET_MODE / that this UA is in ARCJET_ALLOW_BOTS" ;;
+      *) bad "$probe probe failed" "no HTTP response" ;;
+    esac
+  done
+
+  echo "  ${c_d}...  HTTPie/curl being 403 is the DEFAULT (same as v1). To let your own tools"
+  echo "       through, set ARCJET_ALLOW_BOTS=HTTPIE,CURL in .env.development and recreate the app.${c_0}"
+  echo "  ${c_d}...  locked out after this run? the block is cached per IP: $COMPOSE restart app${c_0}"
 fi
 
 # ------------------------------------------------------------ summary -------

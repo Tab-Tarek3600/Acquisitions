@@ -15,6 +15,8 @@ import logger from '#config/logger.js';
  * the rule TTL. If you ever lock yourself out locally, `docker compose restart app`
  * clears the in-process cache; the durable fix is to allow your client:
  *   ARCJET_ALLOW_BOTS=HTTPIE,CURL,POSTMAN  (npm run arcjet:bots -- <name> to search)
+ *   Leaving ARCJET_ALLOW_BOTS empty is the original b7c42a8 policy: HTTPie, curl and
+ *   Scrapy all get 403. Allow-listing a tool is then a documented choice, not a default.
  */
 const securityMiddleware = async (req, res, next) => {
   if (!aj) return next();

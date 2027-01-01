@@ -15,11 +15,14 @@ import arcjet, { shield, detectBot, slidingWindow } from '@arcjet/node';
  *     PYTHON_REQUESTS, CATEGORY:SEARCH_ENGINE, …) — see `npm run arcjet:bots`.
  *
  * So instead of weakening the mode (DRY_RUN) we keep `mode: "LIVE"` and:
- *   • allow-list the development tools you actually use (`ARCJET_ALLOW_BOTS`,
- *     dev-only, so a production scraper is still denied);
+ *   • ship the original b7c42a8 policy: rate limits 5/10/20 per minute + 5 per 2s,
+ *     detectBot allowing only CATEGORY:SEARCH_ENGINE and CATEGORY:PREVIEW;
  *   • never count the container health probe (see src/app.js);
  *   • report the rate-limit denial as 429 + Retry-After instead of a 403 that
- *     poisons the whole IP (see src/middleware/security.middleware.js).
+ *     poisons the whole IP (see src/middleware/security.middleware.js) — 403/429
+ *     are still returned exactly as v1 denied them, only the status differs;
+ *   • let you opt in to your own CLI tools with `ARCJET_ALLOW_BOTS` (empty by
+ *     default, and a startup WARNING names them when it is not).
  *
  * Rate limits are IDENTICAL in every environment (see `rateLimits` below). The
  * previous revision quietly doubled-to-twelve-folded them whenever
@@ -44,18 +47,29 @@ const baseAllow = list(
 );
 
 /**
- * Extra identities allowed *outside production only*: the CLI/API clients
- * developers test with. They are named bot catalogue entries, so a scraper or a
- * credential stuffer (which does not present one of these signatures) is still
- * denied. Set ARCJET_ALLOW_BOTS="" to opt out, or list your own ids.
+ * Extra identities to allow, outside production only. **Empty by default.**
+ *
+ * An earlier revision defaulted this to
+ * CURL,WGET,HTTPIE,POSTMAN,PYTHON_REQUESTS,JAVASCRIPT_AXIOS,JAVASCRIPT_NODE_FETCH
+ * "for developer convenience", which let through exactly the automated clients
+ * your original policy denies. Measured, same key, only the code differs:
+ *
+ *   b7c42a8 : browser=200  HTTPie=403  curl=403  Scrapy=403
+ *
+ * That is now the default again, and allowing a tool is a decision you make in
+ * .env.<mode>, not something the code assumes:
+ *
+ *   ARCJET_ALLOW_BOTS=HTTPIE,CURL,POSTMAN    (npm run arcjet:bots -- <name>)
+ *
+ * Trade-off, unchanged from v1: a DENY is cached per client fingerprint (derived
+ * from the IP), so one blocked CLI request can make the browser sharing that IP
+ * answer 403 for the TTL. `docker compose restart app` clears it; allow-listing
+ * the tool prevents it.
  */
-const devToolAllow = list(
-  process.env.ARCJET_ALLOW_BOTS ??
-    'CURL,WGET,HTTPIE,POSTMAN,PYTHON_REQUESTS,JAVASCRIPT_AXIOS,JAVASCRIPT_NODE_FETCH'
-);
+const toolAllow = list(process.env.ARCJET_ALLOW_BOTS || '');
 
 export const botAllow = [
-  ...new Set([...baseAllow, ...(isProduction ? [] : devToolAllow)]),
+  ...new Set([...baseAllow, ...(isProduction ? [] : toolAllow)]),
 ];
 
 /** Enforcement mode: LIVE everywhere by default; DRY_RUN is an explicit opt-in. */
@@ -176,6 +190,16 @@ if (relaxed.length) {
       '           this environment is NOT enforcing the default policy. Remove the ' +
       'ARCJET_*_LIMIT/ARCJET_BURST_MAX overrides (or restart the container without them) ' +
       'to get the b7c42a8 behaviour back.'
+  );
+}
+
+if (toolAllow.length) {
+  console.warn(
+    `\x1b[33m[arcjet] WARNING ${toolAllow.length} automated client(s) are allow-listed ` +
+      `in this environment: ${toolAllow.join(', ')}\x1b[0m\n` +
+      '           your original policy (b7c42a8) allows only ' +
+      `${baseAllow.length} categories. That is your choice, but do not mistake it for ` +
+      'the default.'
   );
 }
 

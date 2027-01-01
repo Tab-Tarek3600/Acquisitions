@@ -213,30 +213,46 @@ development any more (see the table below):
 ARCJET_KEY=key_us_…                 # required for Arcjet to do anything
 ARCJET_MODE=LIVE                    # default everywhere; DRY_RUN is a debug switch only
 ARCJET_ENV=development              # fixes the "missing public IP" warning
-ARCJET_ALLOW_BOTS=CURL,WGET,HTTPIE,POSTMAN,JAVASCRIPT_AXIOS,PYTHON_REQUESTS
+ARCJET_ALLOW_BOTS=                  # empty = your original policy: tools get 403
 ARCJET_GUEST_LIMIT=5                # same as production (5/10/20 + 5 per 2s)
 ARCJET_BURST_MAX=5
 ARCJET_FAIL_CLOSED=false            # prod default is true: unverifiable ⇒ 503, not pass
 ```
 
-Verified with those settings (`bash scripts/smoke.sh --security`, which sends 3 protected requests — fit them into
-the 5/min bucket by running that section on its own, or raise the bucket for the full suite with
-`ARCJET_GUEST_LIMIT=200 docker compose up -d --force-recreate app`):
+Measured against the shipped defaults, with the same key, code from `b7c42a8` vs code from
+this branch — they now agree, which is the point:
 
-| client | result |
-| --- | --- |
-| Chrome User-Agent | 200 |
-| HTTPie/3.2.4 | 200 (allow-listed) |
-| curl/8.5.0 | 200 (allow-listed) |
-| PostmanRuntime | 200 (allow-listed) |
-| `Wget/1.21` on `/health` | 200 — the probe is registered before the middleware |
-| `Scrapy/2.11.0` | **403 — still blocked** |
-| `AhrefsBot/7.0` | **403 — still blocked** |
+| client | v1 (`b7c42a8`) | this branch, defaults | this branch with `ARCJET_ALLOW_BOTS=HTTPIE,CURL` |
+| --- | --- | --- | --- |
+| Chrome User-Agent on `/api` | 200 | **200** | 200 |
+| any UA on `/health` | 403 (it sat behind the middleware) | **200** — registered before the middleware | 200 |
+| `HTTPie/3.2.4` | 403 | **403** | 200 |
+| `curl/8.5.0` | 403 | **403** | 200 |
+| `python-requests/2.32.3` | 403 | **403** | 200 |
+| `Scrapy/2.11.0` | 403 | **403** | 403 |
+| 6th request in 2 s | 403 (all denials were 403) | **429** + `Retry-After` | 429 |
 
-So the protection is demonstrably active against real scrapers while your tooling works.
-Unknown tool (Insomnia, a custom script)? Find its catalogue id:
+Two intentional differences from v1, both in the *reporting*, not in what is blocked:
+rate-limit denials answer **429** instead of 403 (a 403 for "slow down" is what made the
+cached per-IP block indistinguishable from a bot block), and `/health` is answered before
+the middleware so the container healthcheck can never be blocked or spend your bucket.
+
+The last row is read from the code (both use `mode: "LIVE"` + `interval: '2s', max: 5`); the
+*counting* happens in Arcjet's service, so it is only observable with a real key — that is
+what `arcjet:verify` does. Everything above it was measured here, and the two trees agreed
+request for request (`browser×8 → 200 200 200 200 200 200 200 200`, `Scrapy → 403`).
+
+Run it yourself:
 
 ```bash
+bash scripts/smoke.sh --only security     # exactly the rows above, 3 + 4 requests
+npm run arcjet:verify                     # MODE / RATE / BOT verdicts
+```
+
+Then, if you want the CLI tools to pass, add them by catalogue name and recreate the app:
+
+```bash
+npm run arcjet:bots -- scrapy postman monitor
 npm run arcjet:bots                 # list categories
 npm run arcjet:bots -- scrapy postman monitor
 ```

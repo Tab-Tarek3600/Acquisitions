@@ -91,6 +91,7 @@ hget() { printf '%s\n' "$HEADERS" | grep -i "^$1:" | head -n1 | sed -E "s/^[^:]+
 peek() { printf '%s' "$BODY" | sed '/^[[:space:]]*$/d' | tr '\n' ' ' | head -c 160; }
 
 echo "${c_h}Arcjet protection check${c_0}  ${c_d}$BASE_URL$TARGET${c_0}"
+echo "${c_d}client UA for the pass/hammer probes: browser-like (HTTPie's own UA is denied by the strict default)${c_0}"
 [ "$MAX" -lt 6 ] && info "--max $MAX is below the default guest limit (5/min): the rate check needs at least 6 requests"
 
 # --------------------------------------------------------------- 1. MODE ----
@@ -158,7 +159,7 @@ fi
 
 # ---------------------------------------------------------------- 3. BOT ----
 if want bot; then
-  section "3. Does detectBot deny a client that is not allow-listed?"
+  section "3. Does detectBot deny automated clients? (default policy = your b7c42a8 list: search engines + preview only)"
   req "$BOT_UA" GET "$BASE_URL$TARGET"
   case "${STATUS:-}" in
     403)
@@ -169,13 +170,24 @@ if want bot; then
       inc "bot probe got 429, not 403" "the rate test above cached a denial for this IP, which masks the bot rule → $COMPOSE restart app && bash scripts/arcjet-verify.sh --only bot"
       ;;
     200)
-      bad "bot probe was ALLOWED" "Arcjet is not enforcing (check ARCJET_KEY / ARCJET_MODE / this UA in ARCJET_ALLOW_BOTS)"
+      bad "bot probe was ALLOWED" "Arcjet is not enforcing (check ARCJET_KEY / ARCJET_MODE) — a Scrapy UA is never in the default allow-list"
       info "$(peek)"
       ;;
     *)
       bad "bot probe got HTTP ${STATUS:-none}" "unreachable mid-test"
       ;;
   esac
+
+  # Tool UAs: reported, not asserted — whether they pass depends on ARCJET_ALLOW_BOTS,
+  # which is empty by default (so they should be 403, exactly like v1).
+  for tool in HTTPie/3.2.4 curl/8.5.0 python-requests/2.32.3; do
+    req "$tool" GET "$BASE_URL$TARGET"
+    case "${STATUS:-}" in
+      403) info "$tool → 403 (denied: the strict default, same as b7c42a8)" ;;
+      429) info "$tool → 429 (denied by the bucket / cached denial)" ;;
+      200) info "$tool → 200 because it is listed in ARCJET_ALLOW_BOTS — that is a deliberate relaxation" ;;
+    esac
+  done
 fi
 
 # ------------------------------------------------------------- 4. RECOVER ---
