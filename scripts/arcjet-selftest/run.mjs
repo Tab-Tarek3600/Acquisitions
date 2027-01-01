@@ -14,6 +14,7 @@
  * No ARCJET_KEY, no network and no database are needed, so it is safe in CI.
  */
 import { spawnSync } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 const failClosedRun = process.env.FAKE_FAIL_CLOSED === 'true';
@@ -114,9 +115,48 @@ if (failClosedRun) {
   );
   check('x-arcjet-rule: ALLOW present', ok10[0].rule, 'ALLOW');
 
-  console.log('\n\x1b[36m/health is registered before the middleware\x1b[0m');
-  const health = await fire('RATE_LIMIT', '/health');
-  check('health probe never spends the bucket', health[0].status, 200);
+  // The container's own health probe is what made v1 look "blocked everywhere":
+  // Dockerfile HEALTHCHECK runs `wget -qO- http://127.0.0.1:$PORT/health` every 15s
+  // (4 probes/min) against a guest bucket of 5/min — and in b7c42a8 /health was
+  // registered AFTER app.use(securityMiddleware), so every probe crossed the WAF.
+  // wget exits non-zero on a 4xx → Docker declared the container unhealthy, and the
+  // denial was recorded under the fingerprint host clients share (in
+  // ARCJET_ENV=development private IPs collapse onto one client). One internal URL,
+  // hit forever, blocking everyone else.
+  console.log('\n\x1b[36mregression: /health behind the middleware (b7c42a8) vs in front of it\x1b[0m');
+  const v1app = express();
+  v1app.use(securityMiddleware); // b7c42a8 ordering: the middleware was registered first
+  v1app.get('/health', (req, res) => res.json({ status: 'OK' }));
+  const v1srv = v1app.listen(0);
+  await new Promise((done) => v1srv.once('listening', done));
+  script('RATE_LIMIT');
+  const oldProbe = await fetch(`http://127.0.0.1:${v1srv.address().port}/health`);
+  check('old ordering: the probe is DENIED → wget exits 1 → container unhealthy', oldProbe.status, 429);
+  v1srv.close();
+
+  script('ALLOW,RATE_LIMIT');
+  let probesOk = true;
+  for (let i = 0; i < 6; i += 1) {
+    const r = await fetch(base + '/health');
+    if (r.status !== 200) probesOk = false;
+  }
+  check('shipped ordering: 6 probes (wget every 15s) all answer 200', probesOk, true);
+  const afterProbes = await fetch(base + '/api', { headers: { 'User-Agent': 'Mozilla/5.0 (selftest)' } });
+  check('probes never reach the WAF: /api still gets decision #1', afterProbes.status, 200);
+  const nextReq = await fetch(base + '/api', { headers: { 'User-Agent': 'Mozilla/5.0 (selftest)' } });
+  check('decision #2 is the scripted denial → the bucket was intact', nextReq.status, 429);
+
+  // Static guard for the actual root cause of "every URL is 403": my dockerization
+  // (ee9b3ce) added a dev-stage HEALTHCHECK probing /health every 15s while b7c42a8
+  // still registered /health AFTER app.use(securityMiddleware). Four bot-classified
+  // probes a minute against a 5/min guest bucket = the whole IP denied and cached.
+  // If anyone reorders src/app.js the container starts blocking itself again.
+  console.log('\n\x1b[36mapp.js route order guard\x1b[0m');
+  const appSrc = await readFile(new URL('../../src/app.js', import.meta.url), 'utf8');
+  const healthAt = appSrc.indexOf('app.get(\'/health\'');
+  const mwAt = appSrc.indexOf('app.use(securityMiddleware');
+  check('/health is registered before securityMiddleware', healthAt > 0 && healthAt < mwAt, true);
+  check('/health is not shadowed by an earlier app.use(middleware)', appSrc.lastIndexOf('app.use(securityMiddleware', healthAt) === -1, true);
 
   console.log('\n\x1b[36mfail-open policy (development default)\x1b[0m');
   const err = await fire('ALLOW,ERROR,ALLOW');

@@ -95,13 +95,14 @@ docker compose exec neon-local psql 'postgres://neon:npg@localhost:5432/neondb?s
 bash scripts/smoke.sh            # or: npm run test:smoke
 ```
 
-17 assertions over three sections (`--security` adds 4 more, `db` needs docker on the host):
+17 assertions over three sections (`--security` adds 7 more, `db` needs docker on the host):
 
 | Section | What it proves |
 | --- | --- |
 | `http` | `/health`, `/`, `/api` answer, unknown route → 404, helmet headers present |
 | `auth` | sign-up **201** → duplicate **409** → invalid payload **400** → wrong password **401** → unknown user **401** → sign-in **200** with the `token` cookie → sign-out **200** clearing it |
 | `db` | `users` has rows, the password is a bcrypt hash, `drizzle.__drizzle_migrations` is populated, the e-mail uniqueness index exists |
+| `security` (`--security`, or `--only security` to run just this) | `/health` answers to a bot-classified probe, a browser client passes **with** `x-arcjet-mode: LIVE`, and `Scrapy`, `HTTPie`, `curl`, `python-requests` are all **denied** (403, or 429 if the bucket is spent) |
 
 ```
 ✔ API answers end to end against the Neon Local branch.
@@ -189,20 +190,48 @@ prints the one command that clears it (`docker compose restart app`, then `--onl
 
 ### Arcjet stays ON: why you got 403 everywhere, and the real fix
 
-`src/config/arjet.js` runs in **`mode: "LIVE"` in every environment** — the WAF is not
-disabled for convenience. Two verified SDK behaviours explain the classic
-"every URL is 403, even in the browser":
+`src/config/arjet.js` runs in **`mode: "LIVE"` in every environment** — the WAF is never
+disabled for convenience. The classic "every URL is 403, even in the browser" had **three**
+causes, and the first one was a container artefact, not a client:
 
-1. **`detectBot` names matter.** A catalogue bot (`CURL`, `HTTPIE`, `PYTHON_REQUESTS`,
-   `Scrapy/…`, `AhrefsBot/…`) is denied unless it is in `allow` — and HTTPie/curl/Postman
-   *are* in that catalogue.
-2. **A DENY is cached per client fingerprint, which is derived from the IP.** Inside
-   Docker Desktop, HTTPie, curl and Chrome all arrive through the same NAT address, so one
-   denied CLI request blocks the browser for the whole TTL. Reproduced locally:
+1. **The container blocked itself: the health probe.** `b7c42a8` registered `/health`
+   *after* `app.use(securityMiddleware)` (`src/app.js` line 18 vs 25), and its Dockerfile had
+   a `HEALTHCHECK` only on the **production** stage. My dockerization (`ee9b3ce`) kept that
+   route order **and added a dev-stage `HEALTHCHECK --interval=15s`** running
+   `wget -qO- …/health`. That is 4 bot-classified requests per minute against a guest bucket
+   of 5/min — the probe alone exhausted the bucket, every denial was cached under the one
+   fingerprint that `ARCJET_ENV=development` gives all private clients, and Chrome inherited
+   it. Timeline, from `git show`:
+
+   | commit | `/health` vs the middleware | dev-stage `HEALTHCHECK` |
+   | --- | --- | --- |
+   | `b7c42a8` (yours) | behind it (line 25 after line 18) | none — prod stage only, 30 s |
+   | `ee9b3ce` → `3d1f2ad` (mine) | **still behind it** | **added, 15 s** ← the outage |
+   | `6f5f89a` → HEAD | **answered before the middleware** | still 15 s, now harmless |
+
+   So a v1 container never probed the WAF-protected route; mine did it fourteen times a
+   minute. Rate limiting is the *only* rule that can be starved by an internal loop, and an
+   internal loop is what a healthcheck is.
+
+2. **`detectBot` names matter.** A catalogue bot (`CURL`, `HTTPIE`, `PYTHON_REQUESTS`,
+   `WGET`, `Scrapy/…`, `AhrefsBot/…`) is denied unless it is in `allow` — and the original
+   policy allows only `CATEGORY:SEARCH_ENGINE` + `CATEGORY:PREVIEW`, so HTTPie, curl and
+   Scrapy all get 403 by design.
+
+3. **A DENY is cached per client fingerprint, derived from the IP.** Inside Docker Desktop,
+   HTTPie, curl and Chrome all arrive through the same NAT address, so one denied client
+   blocks the others for the TTL. Reproduced locally:
 
    ```
    browser=200  curl=403  httpie=403  browser-after=403  browser+2.5s=403
    ```
+
+`npm run arcjet:selftest` now asserts cause 1 cannot come back (the route order in
+`src/app.js` is checked, and the probe is proven not to consume the bucket). You cannot
+"test around" a cached block: the fix is to never *generate* one — which is why the probe is
+answered before the middleware and why allow-listing a tool is an explicit
+`ARCJET_ALLOW_BOTS` decision rather than a default. Rate limits are deliberately not relaxed
+for development any more (see the table below):
 
 You cannot "test around" a cached block, so the fix is **to never generate one from your own
 clients** — allow-list the tool by name. Rate limits are deliberately *not* relaxed for

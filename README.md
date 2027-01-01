@@ -21,7 +21,7 @@ Docs for the proxy itself: <https://neon.com/docs/local/neon-local>.
 
 > **How do I know it works?** → [`docs/TESTING.md`](docs/TESTING.md). Short version:
 > `docker compose up -d --build`, then `npm run test:smoke` (17 assertions over `/health`,
-> the auth flow and the branch itself; add `--security` for 5 more that prove Arcjet still
+> the auth flow and the branch itself; add `--security` for 7 more that prove Arcjet still
 > denies automated clients, or run `bash scripts/smoke.sh --only security` on its own).
 > **Is the WAF actually protecting me?** → `npm run arcjet:verify`: three live checks —
 > is a decision coming back (`x-arcjet-mode: LIVE`), does hammering get **429**, does an
@@ -285,7 +285,7 @@ Files that exist in the repo: `.env.exemple` (variable reference),
 | `Error connecting to database` on the first requests | the ephemeral branch is still waking up; `AUTO_MIGRATE` retries up to `MIGRATE_RETRIES` times |
 | `getaddrinfo ENOTFOUND neon-local` | you are running the app on the host, not in Compose → use `localhost:5432` or `docker compose exec app …` |
 | nothing is ever blocked (a real risk, not a good sign) | `npm run arcjet:verify` — a `200` with **no `x-arcjet-mode` header** means Arcjet never decided: empty/invalid `ARCJET_KEY`, `ARCJET_MODE=DRY_RUN`, or an errored decision allowed by `ARCJET_FAIL_CLOSED=false`. The boot banner (`docker compose logs app | grep arcjet`) prints the effective mode, limits and any relaxed override |
-| every URL is 403, browser included | That is the **intended default** (`b7c42a8` policy): `detectBot` denies HTTPie/curl by catalogue name and caches the DENY per client fingerprint — Docker NATs all your host clients through one address, so the browser inherits the block. It is not a bug to fix by weakening Arcjet: allow the tools you actually use (`ARCJET_ALLOW_BOTS=HTTPIE,CURL`, ids via `npm run arcjet:bots -- <name>`) and `docker compose restart app` to clear the cached block |
+| every URL is 403, browser included | In this project it started with the **container itself**: my dev `HEALTHCHECK` (15 s) probed `/health` while that route still sat *behind* `securityMiddleware`, so 4 bot-classified probes/min drained the 5/min guest bucket and the denial was cached for every client on the shared Docker IP. `src/app.js` now answers `/health` before the middleware (asserted by `npm run arcjet:selftest`). Then the ordinary cause: that is the **intended default** (`b7c42a8` policy): `detectBot` denies HTTPie/curl by catalogue name and caches the DENY per client fingerprint — Docker NATs all your host clients through one address, so the browser inherits the block. It is not a bug to fix by weakening Arcjet: allow the tools you actually use (`ARCJET_ALLOW_BOTS=HTTPIE,CURL`, ids via `npm run arcjet:bots -- <name>`) and `docker compose restart app` to clear the cached block |
 | `production must not use Neon Local` | `DATABASE_URL` host is local while `NODE_ENV=production` → point it at the `*.neon.tech` endpoint |
 | psql: `certificate verify failed` | Neon Local uses a self-signed cert → add `?sslmode=no-verify` |
 | hot reload does not fire | Docker Desktop on Mac: file sharing must use **gRPC FUSE**, not VirtioFS; `docker compose restart app` as a workaround |
