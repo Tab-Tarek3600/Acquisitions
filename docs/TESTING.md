@@ -139,6 +139,54 @@ http POST $BASE/api/auth/sign-in $UA email=tarek@example.com password=no # 401
 
 Expected status codes: `200 200 201 200 200 400 401`.
 
+### One command: is my Arcjet protection actually working?
+
+```bash
+npm run arcjet:verify                       # = bash scripts/arcjet-verify.sh
+```
+
+It asks the three questions that matter, over HTTP, exactly as a stranger would
+experience them, and exits non-zero if any answer is wrong:
+
+| check | question | healthy answer |
+| --- | --- | --- |
+| **MODE** | is a decision actually coming back from Arcjet, in LIVE mode? | `200` + `x-arcjet-mode: LIVE` + `x-arcjet-rule: ALLOW` |
+| **RATE** | does the bucket deny you when you hammer the API? | `429` within the first ~6 requests, with `Retry-After` + `RateLimit-Limit` |
+| **BOT** | is an automated client that is *not* allow-listed blocked? | `403` for `Scrapy/2.11.0` |
+
+```
+✔ Arcjet is live: decisions arrive, the bucket denies, unknown bots get 403.
+```
+
+Read the output carefully: a `200` from `/api` proves nothing on its own. **MODE is the
+check that catches a protection that is configured but dead** — an empty/invalid
+`ARCJET_KEY`, `ARCJET_MODE=DRY_RUN`, or an Arcjet API call that errored and was allowed
+through by `ARCJET_FAIL_CLOSED=false` all answer `200` with **no `x-arcjet-mode` header**.
+The script flags that as `FAIL`, not as success.
+
+No key and no network needed for the *other* half — the HTTP mapping of each decision is
+covered by an offline self-test that swaps in a scripted Arcjet client:
+
+```bash
+npm run arcjet:selftest     # 21 assertions: RATE_LIMIT→429 (+Retry-After, RateLimit-Limit),
+                            # BOT/SHIELD→403, ERROR→200 in dev and →503 fail-closed,
+                            # /health exempt, 10 clean requests stay 200
+```
+
+`arcjet:selftest` proves the middleware does the right thing *when* Arcjet denies;
+`arcjet:verify` proves Arcjet really denies. You need both — a passing self-test with a
+failing verify means the wiring is fine but the layer is dead (bad key, DRY_RUN, fail-open).
+
+```bash
+bash scripts/arcjet-verify.sh --base-url http://localhost:3000 --max 12     # more probes
+bash scripts/arcjet-verify.sh --only mode,bot                               # subset
+bash scripts/arcjet-verify.sh --recover      # then wait out the window and expect 200 again
+```
+
+Because a denial is cached per IP, the RATE probe (which deliberately trips the limit) can
+mask the BOT probe: that combination is reported `INCONCLUSIVE`, not `FAIL`, and the script
+prints the one command that clears it (`docker compose restart app`, then `--only bot`).
+
 ### Arcjet stays ON: why you got 403 everywhere, and the real fix
 
 `src/config/arjet.js` runs in **`mode: "LIVE"` in every environment** — the WAF is not
@@ -157,7 +205,8 @@ disabled for convenience. Two verified SDK behaviours explain the classic
    ```
 
 You cannot "test around" a cached block, so the fix is **to never generate one from your own
-clients**, and to give development a bigger bucket. Both are configuration, not weakening:
+clients** — allow-list the tool by name. Rate limits are deliberately *not* relaxed for
+development any more (see the table below):
 
 ```ini
 # .env.development
@@ -165,12 +214,14 @@ ARCJET_KEY=key_us_…                 # required for Arcjet to do anything
 ARCJET_MODE=LIVE                    # default everywhere; DRY_RUN is a debug switch only
 ARCJET_ENV=development              # fixes the "missing public IP" warning
 ARCJET_ALLOW_BOTS=CURL,WGET,HTTPIE,POSTMAN,JAVASCRIPT_AXIOS,PYTHON_REQUESTS
-ARCJET_GUEST_LIMIT=120              # production default stays 5/min
-ARCJET_BURST_MAX=30                 # production default stays 5 per 2s
+ARCJET_GUEST_LIMIT=5                # same as production (5/10/20 + 5 per 2s)
+ARCJET_BURST_MAX=5
 ARCJET_FAIL_CLOSED=false            # prod default is true: unverifiable ⇒ 503, not pass
 ```
 
-Verified with those settings (`bash scripts/smoke.sh --security`):
+Verified with those settings (`bash scripts/smoke.sh --security`, which sends 3 protected requests — fit them into
+the 5/min bucket by running that section on its own, or raise the bucket for the full suite with
+`ARCJET_GUEST_LIMIT=200 docker compose up -d --force-recreate app`):
 
 | client | result |
 | --- | --- |
@@ -197,7 +248,7 @@ client is legitimate, e.g. `CATEGORY:MONITOR` for your uptime checker).
 
 ```
 403 {"error":"Forbidden","message":"Automated request are not allowed","hint":"…ARCJET_ALLOW_BOTS…"}
-429 {"error":"Too Many Requests","message":"Guest request limit exceeded (120 per minute). Slow down","limit":120}
+429 {"error":"Too Many Requests","message":"Guest request limit exceeded (5 per minute). Slow down","limit":5}
 ```
 
 ```bash

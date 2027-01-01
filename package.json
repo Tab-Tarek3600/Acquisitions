@@ -27,6 +27,8 @@
     "env:check": "node scripts/check-env.js",
     "test:smoke": "bash scripts/smoke.sh",
     "arcjet:bots": "node scripts/arcjet-bots.js",
+    "arcjet:verify": "bash scripts/arcjet-verify.sh",
+    "arcjet:selftest": "node --import ./scripts/arcjet-selftest/register.mjs scripts/arcjet-selftest/run.mjs",
     "dev:docker": "bash scripts/dev.sh up",
     "dev:docker:down": "bash scripts/dev.sh down",
     "dev:docker:logs": "bash scripts/dev.sh logs",

@@ -16,25 +16,31 @@ import arcjet, { shield, detectBot, slidingWindow } from '@arcjet/node';
  *
  * So instead of weakening the mode (DRY_RUN) we keep `mode: "LIVE"` and:
  *   • allow-list the development tools you actually use (`ARCJET_ALLOW_BOTS`,
- *     defaulted to common CLI/API clients when NODE_ENV !== production);
- *   • give development a bigger rate-limit bucket (`ARCJET_*_LIMIT`) so a smoke
- *     test does not exhaust the production quota;
- *   • never count the container health probe (see src/app.js).
- * Production keeps the strict defaults unless you override them explicitly.
+ *     dev-only, so a production scraper is still denied);
+ *   • never count the container health probe (see src/app.js);
+ *   • report the rate-limit denial as 429 + Retry-After instead of a 403 that
+ *     poisons the whole IP (see src/middleware/security.middleware.js).
+ *
+ * Rate limits are IDENTICAL in every environment (see `rateLimits` below). The
+ * previous revision quietly doubled-to-twelve-folded them whenever
+ * NODE_ENV !== production, so the container enforcing your security was not
+ * enforcing the production policy. Widening a bucket is now always an explicit
+ * `ARCJET_*_LIMIT` in .env.<mode>, and the startup banner reports it.
  */
 
 const isProduction = process.env.NODE_ENV === 'production';
 const key = (process.env.ARCJET_KEY || '').trim();
 
-const list = (value) =>
+const list = value =>
   value
     .split(',')
-    .map((entry) => entry.trim().toUpperCase())
+    .map(entry => entry.trim().toUpperCase())
     .filter(Boolean);
 
 /** Bots allowed in every environment. Extend with ARCJET_BASE_ALLOW_BOTS. */
 const baseAllow = list(
-  process.env.ARCJET_BASE_ALLOW_BOTS || 'CATEGORY:SEARCH_ENGINE,CATEGORY:PREVIEW'
+  process.env.ARCJET_BASE_ALLOW_BOTS ||
+    'CATEGORY:SEARCH_ENGINE,CATEGORY:PREVIEW'
 );
 
 /**
@@ -48,7 +54,9 @@ const devToolAllow = list(
     'CURL,WGET,HTTPIE,POSTMAN,PYTHON_REQUESTS,JAVASCRIPT_AXIOS,JAVASCRIPT_NODE_FETCH'
 );
 
-export const botAllow = [...new Set([...baseAllow, ...(isProduction ? [] : devToolAllow)])];
+export const botAllow = [
+  ...new Set([...baseAllow, ...(isProduction ? [] : devToolAllow)]),
+];
 
 /** Enforcement mode: LIVE everywhere by default; DRY_RUN is an explicit opt-in. */
 let mode = (process.env.ARCJET_MODE || 'LIVE').toUpperCase();
@@ -62,18 +70,27 @@ if (mode !== 'LIVE' && mode !== 'DRY_RUN') {
 
 /**
  * Per-role sliding-window limits (requests/minute) plus a coarse burst guard.
- * Production keeps the original 5/10/20 unless overridden; development gets a
- * headroom that makes end-to-end tests usable while the rule still applies.
+ *
+ * Defaults are exactly the values from the pre-Docker commit b7c42a8
+ * (guest 5/min, user 10/min, admin 20/min, 5 per 2s burst) and they apply in
+ * EVERY environment. An earlier revision inflated them to 120/300/600 whenever
+ * NODE_ENV !== production, which silently removed the protection that container
+ * traffic is supposed to exercise: hammering the API from localhost sailed
+ * through and the same image deployed to production behaved nothing like it had
+ * been tested. A bucket is now widened only by an explicit ARCJET_*_LIMIT in
+ * .env.<mode>, and `relaxedLimits()` below makes that visible in the log.
  */
 const num = (value, fallback) => {
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 };
 
+export const defaultLimits = { guest: 5, user: 10, admin: 20, burst: 5 };
+
 export const rateLimits = {
-  guest: num(process.env.ARCJET_GUEST_LIMIT, isProduction ? 5 : 120),
-  user: num(process.env.ARCJET_USER_LIMIT, isProduction ? 10 : 300),
-  admin: num(process.env.ARCJET_ADMIN_LIMIT, isProduction ? 20 : 600),
+  guest: num(process.env.ARCJET_GUEST_LIMIT, defaultLimits.guest),
+  user: num(process.env.ARCJET_USER_LIMIT, defaultLimits.user),
+  admin: num(process.env.ARCJET_ADMIN_LIMIT, defaultLimits.admin),
 };
 
 /**
@@ -94,7 +111,29 @@ export const failClosed = (() => {
 
 export const burst = {
   interval: process.env.ARCJET_BURST_INTERVAL || '2s',
-  max: num(process.env.ARCJET_BURST_MAX, isProduction ? 5 : 30),
+  max: num(process.env.ARCJET_BURST_MAX, defaultLimits.burst),
+};
+
+/**
+ * Which buckets are wider than the strict defaults. Surfaced in the log because a
+ * relaxed rate limit is invisible from the outside otherwise: the API answers
+ * 200 to everything and you conclude the WAF works when it never had to decide.
+ */
+export const relaxedLimits = () => {
+  const diff = [];
+  for (const role of ['guest', 'user', 'admin']) {
+    if (rateLimits[role] !== defaultLimits[role]) {
+      diff.push(
+        `${role}:${rateLimits[role]}/min (default ${defaultLimits[role]})`
+      );
+    }
+  }
+  if (burst.max !== defaultLimits.burst) {
+    diff.push(
+      `burst:${burst.max}/${burst.interval} (default ${defaultLimits.burst}/2s)`
+    );
+  }
+  return diff;
 };
 
 if (!key) {
@@ -113,7 +152,10 @@ const aj = key
   ? arcjet({
     key,
     rules: [
-      shield({ mode, description: 'Blocks common attacks such as SQL injection' }),
+      shield({
+        mode,
+        description: 'Blocks common attacks such as SQL injection',
+      }),
       detectBot({ mode, allow: botAllow }),
       slidingWindow({ mode, interval: burst.interval, max: burst.max }),
     ],
@@ -126,6 +168,30 @@ console.log(
     `admin:${rateLimits.admin}/min burst=${burst.max}/${burst.interval} ` +
     (aj ? `failClosed=${failClosed}` : '')
 );
+
+const relaxed = relaxedLimits();
+if (relaxed.length) {
+  console.warn(
+    `\x1b[33m[arcjet] WARNING relaxed rate limits: ${relaxed.join(', ')}\x1b[0m\n` +
+      '           this environment is NOT enforcing the default policy. Remove the ' +
+      'ARCJET_*_LIMIT/ARCJET_BURST_MAX overrides (or restart the container without them) ' +
+      'to get the b7c42a8 behaviour back.'
+  );
+}
+
+if (mode === 'DRY_RUN') {
+  console.warn(
+    '\x1b[33m[arcjet] WARNING mode=DRY_RUN — denials are logged but NOT enforced, ' +
+      'every client gets a 200. Set ARCJET_MODE=LIVE for real protection.\x1b[0m'
+  );
+}
+
+if (!aj) {
+  console.warn(
+    '\x1b[31m[arcjet] WARNING no key — the security layer is OFF: no bot blocking, ' +
+      'no rate limiting, no shield.\x1b[0m'
+  );
+}
 
 export { aj, mode, key as arcjetKey };
 export default aj;

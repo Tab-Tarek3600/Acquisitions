@@ -10,6 +10,11 @@
 #                                               # (aliases: --ratelimit --arcjet-live)
 #   bash scripts/smoke.sh --base-url https://api.example.com --no-db
 #
+# Arcjet enforces the production bucket in development too (guest 5/min, 5 per 2s).
+# A full suite sends ~30 requests, so run it against a widened container:
+#   ARCJET_GUEST_LIMIT=200 ARCJET_BURST_MAX=50 docker compose up -d --force-recreate app
+# and use `bash scripts/arcjet-verify.sh` to prove the strict limits actually bite.
+#
 # Requires HTTPie (`http`). The db section also needs docker + compose.
 # Exit status: 0 all checks passed, 1 something failed, 2 setup problem.
 # =============================================================================
@@ -54,7 +59,7 @@ while [ $# -gt 0 ]; do
     --no-db) CHECKS="${CHECKS// db/}"; shift ;;
     --security | --ratelimit | --arcjet-live) SECURITY=1; shift ;;
     -v | --verbose) VERBOSE=1; shift ;;
-    -h | --help) sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -98,7 +103,22 @@ expect() {
     ok "$label [$STATUS]"
     [ "$VERBOSE" = 1 ] && info "$(peek)"
   else
-    bad "$label" "expected HTTP $wanted, got $STATUS — $(peek)"
+    local hint="expected HTTP $wanted, got $STATUS — $(peek)"
+    case "$STATUS" in
+      429)
+        hint="Arcjet rate limit stopped the run ($STATUS). The bucket is the production default"
+        hint="$hint (guest 5/min, burst 5/2s) and this suite sends ~30 requests."
+        hint="$hint For a functional pass: ARCJET_GUEST_LIMIT=200 ARCJET_BURST_MAX=50"
+        hint="$hint docker compose up -d --force-recreate app"
+        hint="$hint — for the enforcement proof: npm run arcjet:verify"
+        ;;
+      403)
+        hint="Arcjet blocked this client ($STATUS): the UA is not in ARCJET_ALLOW_BOTS"
+        hint="$hint (npm run arcjet:bots -- <name>) or an earlier denial is cached for this IP."
+        hint="$hint docker compose logs app | grep -i 'Arcjet denied'"
+        ;;
+    esac
+    bad "$label" "$hint"
   fi
 }
 
@@ -244,6 +264,7 @@ if [ "$SECURITY" = 1 ]; then
     bad "catalogue bot (Scrapy) denied with 403" "got $STATUS — Arcjet is not enforcing (check ARCJET_KEY / ARCJET_MODE)"
   fi
   info "locked out afterwards? that is the cached per-IP block: docker compose restart app"
+  info "these 4 checks send 3 protected requests; the default bucket is guest 5/min — hammer it on purpose with npm run arcjet:verify"
 fi
 
 # ------------------------------------------------------------ summary -------

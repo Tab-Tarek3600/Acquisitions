@@ -20,9 +20,12 @@ One image, two environments. The **only** thing that changes is `DATABASE_URL`
 Docs for the proxy itself: <https://neon.com/docs/local/neon-local>.
 
 > **How do I know it works?** → [`docs/TESTING.md`](docs/TESTING.md). Short version:
-> `docker compose up -d --build`, then `npm run test:smoke` (21 assertions over `/health`,
-> the auth flow, the branch itself and — with `--security` — the fact that Arcjet still
+> `docker compose up -d --build`, then `npm run test:smoke` (17 assertions over `/health`,
+> the auth flow and the branch itself; add `--security` for 4 more that prove Arcjet still
 > blocks real bots while your CLI tools pass).
+> **Is the WAF actually protecting me?** → `npm run arcjet:verify`: three live checks —
+> is a decision coming back (`x-arcjet-mode: LIVE`), does hammering get **429**, does an
+> unknown bot get **403**. Exits non-zero if any of them is not really happening.
 
 ---
 
@@ -259,8 +262,8 @@ CI sketch (GitHub Actions):
 | `ARCJET_MODE` | `LIVE` | `LIVE` | enforcement everywhere; `DRY_RUN` is a temporary debug switch |
 | `ARCJET_ENV` | `development` | `production` | lets the SDK use a private client IP |
 | `ARCJET_ALLOW_BOTS` | CLI tools by catalogue name | empty | keeps HTTPie/curl usable while real bots stay blocked |
-| `ARCJET_GUEST_LIMIT` / `_USER_` / `_ADMIN_` | 120/300/600 per min | 5/10/20 per min | rate limiting answers **429** with `Retry-After` |
-| `ARCJET_BURST_MAX` / `_INTERVAL_` | 30 per 2s | 5 per 2s | coarse burst guard |
+| `ARCJET_GUEST_LIMIT` / `_USER_` / `_ADMIN_` | 5/10/20 per min | 5/10/20 per min | **same policy in both** (the original `b7c42a8` numbers); denials answer **429** with `Retry-After` |
+| `ARCJET_BURST_MAX` / `_INTERVAL_` | 5 per 2s | 5 per 2s | coarse burst guard; widen only for a load test |
 | `ARCJET_FAIL_CLOSED` | `false` | `true` | when Arcjet itself cannot decide: 503 (prod) vs allow (dev) |
 | `AUTO_MIGRATE` | `true` | `false` | apply `drizzle/*.sql` on boot? |
 | `MIGRATE_RETRIES` | `60` | `10` | branch wake-up can be slow |
@@ -281,6 +284,7 @@ Files that exist in the repo: `.env.exemple` (variable reference),
 | proxy never becomes healthy | `NEON_API_KEY`/`NEON_PROJECT_ID` empty or branch rights missing → `docker compose logs neon-local` |
 | `Error connecting to database` on the first requests | the ephemeral branch is still waking up; `AUTO_MIGRATE` retries up to `MIGRATE_RETRIES` times |
 | `getaddrinfo ENOTFOUND neon-local` | you are running the app on the host, not in Compose → use `localhost:5432` or `docker compose exec app …` |
+| nothing is ever blocked (a real risk, not a good sign) | `npm run arcjet:verify` — a `200` with **no `x-arcjet-mode` header** means Arcjet never decided: empty/invalid `ARCJET_KEY`, `ARCJET_MODE=DRY_RUN`, or an errored decision allowed by `ARCJET_FAIL_CLOSED=false`. The boot banner (`docker compose logs app | grep arcjet`) prints the effective mode, limits and any relaxed override |
 | every URL is 403, browser included | Arcjet `detectBot` denies HTTPie/curl by catalogue name and **caches the DENY per client IP** — Docker NATs all your host clients to one address, so the browser inherits the block. Keep `LIVE` and add your clients to `ARCJET_ALLOW_BOTS` (`npm run arcjet:bots -- <name>`); `docker compose restart app` clears the cached block |
 | `production must not use Neon Local` | `DATABASE_URL` host is local while `NODE_ENV=production` → point it at the `*.neon.tech` endpoint |
 | psql: `certificate verify failed` | Neon Local uses a self-signed cert → add `?sslmode=no-verify` |
@@ -301,6 +305,8 @@ npm run prod:docker:migrate  scripts/prod.sh migrate
 npm run prod:docker:down     scripts/prod.sh down
 npm run env:check            show the resolved database target, no boot
 npm run test:smoke           scripts/smoke.sh — HTTPie end-to-end test (see docs/TESTING.md)
+npm run arcjet:verify        scripts/arcjet-verify.sh — prove the rate limit + bot rule bite
+npm run arcjet:selftest      scripts/arcjet-selftest/ — offline middleware test (no key)
 npm run db:generate          drizzle-kit generate (writes ./drizzle)
 npm run db:migrate           scripts/migrate.js (serverless HTTP, works for dev & prod)
 ```
