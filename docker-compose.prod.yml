@@ -1,30 +1,82 @@
+# =============================================================================
+# Production stack: Express app  →  Neon Cloud (serverless), NO Neon Local
+# =============================================================================
+# There is deliberately no `neon-local` service here: in production the app
+# connects straight to the Neon Cloud endpoint in DATABASE_URL
+# (https://ep-xxxx.<region>.aws.neon.tech/sql via @neondatabase/serverless).
+#
+#   cp .env.production.example .env.production   # fill in the secrets
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+#   # apply migrations once per branch, before/at deploy:
+#   docker compose -f docker-compose.prod.yml --profile migrate run --rm migrate
+#
+# Nothing is hardcoded: every secret arrives from `.env.production`, from the
+# shell, or straight from the platform's secret store. If NODE_ENV=production
+# and DATABASE_URL still points at a `neon-local`/`localhost` host the app
+# refuses to boot (src/config/env.js), which is what keeps the dev proxy out of
+# production by accident.
+#
+# Docs: README.md → "Production with Neon Cloud"
+# =============================================================================
+name: acquisitions-prod
+
 services:
   app:
     build:
       context: .
       target: production
-    image: acquisitions-app:latest
+    image: acquisitions-app:${IMAGE_TAG:-latest}
+    init: true
+    restart: unless-stopped
+    # 12-factor: the port the app binds is PORT; only the published port is
+    # configurable here. A load balancer / reverse proxy terminates TLS.
     ports:
-      - '${PORT:-3000}:${PORT:-3000}'
+      - '${APP_HOST_PORT:-3000}:3000'
+    # Replace this file with `docker compose --env-file …` or with the secret
+    # store of your platform (ECS/Railway/Fly/Cloud Run inject env vars directly).
     env_file:
       - .env.production
     environment:
       NODE_ENV: production
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must point to your Neon Cloud database}
-      ARCJET_KEY: ${ARCJET_KEY:-}
-      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required in production}
-    restart: unless-stopped
+      HOST: 0.0.0.0
+      # Migrations are a separate one-shot (`--profile migrate`) by default, so a
+      # fleet of app replicas does not race to ALTER TABLE. Set AUTO_MIGRATE=true
+      # in .env.production for a single-instance deploy.
+    stop_grace_period: 15s
+    security_opt:
+      - no-new-privileges:true
+    # Resource ceilings: a runaway Neon query should not take the host down.
+    # mem_limit: 512m
+    # cpus: 1.0
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '5'
+    networks:
+      - acquisitions-prod
 
+  # One-shot migrator: applies drizzle/*.sql over the Neon serverless HTTP
+  # endpoint, then exits 0. `restart: "no"` keeps it out of the running fleet.
   migrate:
     build:
       context: .
-      target: dev
-    image: acquisitions-app:dev
+      target: production
+    image: acquisitions-app:${IMAGE_TAG:-latest}
     profiles:
       - migrate
+    init: true
+    restart: 'no'
     env_file:
       - .env.production
     environment:
       NODE_ENV: production
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must point to your Neon Cloud database}
-    command: npm run db:migrate
+      HOST: 0.0.0.0
+    command: node scripts/migrate.js --retries=30
+    networks:
+      - acquisitions-prod
+
+networks:
+  acquisitions-prod:
+    name: acquisitions-prod

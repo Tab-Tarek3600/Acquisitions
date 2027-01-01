@@ -1,27 +1,63 @@
+# =============================================================================
+# Development stack #2 — app + Neon Local, but WITHOUT bind mounts
+# =============================================================================
+# Same services, same .env.development, same ephemeral Neon branch as
+# docker-compose.yml. The only difference: the source lives inside the image
+# (`COPY src drizzle scripts`) instead of being mounted from the host.
+#
+# Use it when you want to test the artefact that actually ships, or in CI where
+# a mutable working tree shouldn't be visible to the container:
+#
+#   docker compose -f docker-compose.dev.yml up --build
+#   docker compose -f docker-compose.dev.yml up -d --wait --build   # CI
+#   curl -fsS localhost:3000/health
+#
+# For day-to-day coding with hot reload, use `docker compose up` (see
+# docker-compose.yml). Run only one of the two at a time — both publish :5432.
+# =============================================================================
+name: acquisitions-dev-image
+
 services:
   app:
     build:
       context: .
       target: dev
     image: acquisitions-app:dev
+    init: true
+    restart: unless-stopped
     ports:
-      - '${PORT:-3000}:${PORT:-3000}'
+      - '${APP_HOST_PORT:-3000}:3000'
     env_file:
       - .env.development
     environment:
       NODE_ENV: development
-    command: npm run dev
-    volumes:
-      - ./src:/app/src
-      - ./drizzle:/app/drizzle
+      HOST: 0.0.0.0
+      # AUTO_MIGRATE lives in .env.development so it has exactly one home.
     depends_on:
-      - neon-local
-    restart: unless-stopped
+      neon-local:
+        condition: service_healthy
+    networks:
+      - acquisitions
 
   neon-local:
-    image: neondatabase/neon_local:latest
-    ports:
-      - '5432:5432'
+    image: neondatabase/neon_local:${NEON_LOCAL_VERSION:-latest}
+    container_name: acquisitions-neon-local
+    restart: unless-stopped
     env_file:
       - .env.development
-    restart: unless-stopped
+    ports:
+      - '${POSTGRES_HOST_PORT:-5432}:5432'
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - python3 -c 'import socket; socket.create_connection(("127.0.0.1", 5432), 2).close()'
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+    networks:
+      - acquisitions
+
+networks:
+  acquisitions:
+    name: acquisitions-dev

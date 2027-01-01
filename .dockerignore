@@ -1,9 +1,30 @@
+# Dependencies are installed inside the image (see Dockerfile `deps` stages).
 node_modules
-.git
+npm-debug.log*
+
+# NEVER bake secrets or environment files into an image: DATABASE_URL,
+# JWT_SECRET, ARCJET_KEY and the Neon API key are injected at run time by
+# Docker Compose (env_file / environment) or the platform's secret store.
 .env
 .env.*
+.neon_local
+
+# Build/runtime context that does not belong in the image
+.git
+.gitignore
+.github
+Dockerfile
+docker-compose.yml
+docker-compose.dev.yml
+docker-compose.prod.yml
+docker-compose.override.yml
+README.md
+*.md
 logs
 *.log
-.neon_local
 coverage
-README.md
+.eslintrc*
+eslint.config.js
+.prettierrc
+.prettierignore
+.neon_local/

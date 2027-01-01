@@ -1,27 +1,86 @@
+# =============================================================================
+# Development stack: Express app  +  Neon Local proxy (ephemeral branch)
+# =============================================================================
+# The file you run day to day: `docker compose up --build`
+#
+#   * `neon-local` boots a Neon Local container that, on start, creates a fresh
+#     ephemeral branch of your Neon project (and deletes it on `down` because
+#     DELETE_BRANCH=true in .env.development).
+#   * `app` runs `node --watch` with ./src and ./drizzle bind-mounted, so edits
+#     hot-reload inside the container.
+#   * The app reaches the proxy on the Compose DNS name `neon-local`, which is
+#     exactly what DATABASE_URL in .env.development says.
+#
+# Want the same stack with the code baked into the image (CI / reproducing a
+# build, no bind mounts)?  Use docker-compose.dev.yml instead.
+#
+# Docs: README.md → "Development with Neon Local"
+# Upstream: https://neon.com/docs/local/neon-local
+# =============================================================================
+name: acquisitions-dev
+
 services:
   app:
     build:
       context: .
       target: dev
     image: acquisitions-app:dev
+    init: true # reap zombies, forward SIGTERM for graceful shutdown
+    restart: unless-stopped
+    # Container listens on 3000 (PORT in .env.development); publish on the host
+    # with APP_HOST_PORT if 3000 is taken: APP_HOST_PORT=8080 docker compose up
     ports:
-      - '${PORT:-3000}:${PORT:-3000}'
+      - '${APP_HOST_PORT:-3000}:3000'
+    # Single source of truth for the dev environment: DATABASE_URL points at the
+    # neon-local service, NEON_API_KEY / NEON_PROJECT_ID drive the proxy.
     env_file:
       - .env.development
     environment:
       NODE_ENV: development
-    command: npm run dev
+      HOST: 0.0.0.0
     volumes:
       - ./src:/app/src
       - ./drizzle:/app/drizzle
+      - ./scripts:/app/scripts
     depends_on:
-      - neon-local
-    restart: unless-stopped
+      neon-local:
+        condition: service_healthy
+    networks:
+      - acquisitions
 
   neon-local:
-    image: neondatabase/neon_local:latest
-    ports:
-      - '5432:5432'
+    image: neondatabase/neon_local:${NEON_LOCAL_VERSION:-latest}
+    container_name: acquisitions-neon-local
+    restart: unless-stopped
     env_file:
       - .env.development
-    restart: unless-stopped
+    ports:
+      # Publish 5432 so psql/DBeaver/Postico on the host can reach the branch:
+      #   psql 'postgres://neon:npg@localhost:5432/neondb?sslmode=no-verify'
+      - '${POSTGRES_HOST_PORT:-5432}:5432'
+    healthcheck:
+      # The proxy only starts listening after the ephemeral branch has been
+      # created and woken up, so "port 5432 is open" == "ready to serve".
+      # python3 ships in the image (curl does not); branch creation is slow,
+      # hence the generous start_period.
+      test:
+        - CMD-SHELL
+        - python3 -c 'import socket; socket.create_connection(("127.0.0.1", 5432), 2).close()'
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+    # --- Optional: keep ONE persistent branch per git branch -----------------
+    # Instead of an ephemeral branch per `up`, mount the state Neon Local writes
+    # plus your git HEAD: Neon Local then reuses a branch named after your current
+    # git branch (set DELETE_BRANCH=false in .env.development).
+    # Add ".neon_local/" to .gitignore (scripts/dev.sh does it for you).
+    volumes:
+      - ./.neon_local:/tmp/.neon_local
+      - ./.git/HEAD:/tmp/.git/HEAD:ro,consistent
+    networks:
+      - acquisitions
+
+networks:
+  acquisitions:
+    name: acquisitions-dev
