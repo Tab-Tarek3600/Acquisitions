@@ -5,10 +5,10 @@ import morgan from "morgan";
 import cors from "cors";
 import cookieParser from "cookie-parser";
 import authRoutes from '#routers/auth.routes.js';
+import userRoutes from '#routers/users.routes.js';
 import securityMiddleware from "#middleware/security.middleware.js"
 
 const app = express();
-
 app.use(helmet());
 app.use(cors());
 app.use(cookieParser());
@@ -42,6 +42,7 @@ app.get('/api', (req, res) => {
 });
 
 app.use('/api/auth', authRoutes);
+app.use('/api/users', userRoutes);
 
 app.use((err, req, res, next) => {
   logger.error(err.cause || err);
