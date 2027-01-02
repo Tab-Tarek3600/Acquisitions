@@ -89,6 +89,10 @@ or inside the proxy container (it ships `psql`):
 docker compose exec neon-local psql 'postgres://neon:npg@localhost:5432/neondb?sslmode=no-verify' -c 'select version()'
 ```
 
+Wanted: the full checklist instead of a single command? → [docs/ACCEPTANCE.md](ACCEPTANCE.md)
+(prerequisites → stack up → DB → 17 functional assertions → HTTPie walkthrough → security
+acceptance → production shape → data survival → teardown, with the expected output of each).
+
 ## 3. Run the HTTPie smoke test
 
 ```bash

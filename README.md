@@ -19,6 +19,7 @@ One image, two environments. The **only** thing that changes is `DATABASE_URL`
 
 Docs for the proxy itself: <https://neon.com/docs/local/neon-local>.
 
+> **Full acceptance runbook (10 phases, copy-paste)** → [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md).
 > **How do I know it works?** → [`docs/TESTING.md`](docs/TESTING.md). Short version:
 > `docker compose up -d --build`, then `npm run test:smoke` (17 assertions over `/health`,
 > the auth flow and the branch itself; add `--security` for 7 more that prove Arcjet still
@@ -307,6 +308,7 @@ npm run env:check            show the resolved database target, no boot
 npm run test:smoke           scripts/smoke.sh — HTTPie end-to-end test (see docs/TESTING.md)
 npm run arcjet:verify        scripts/arcjet-verify.sh — prove the rate limit + bot rule bite
 npm run arcjet:selftest      scripts/arcjet-selftest/ — offline middleware test (no key)
+# see docs/ACCEPTANCE.md for the full 10-phase acceptance runbook
 npm run db:generate          drizzle-kit generate (writes ./drizzle)
 npm run db:migrate           scripts/migrate.js (serverless HTTP, works for dev & prod)
 ```
